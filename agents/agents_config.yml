@@ -1,0 +1,25 @@
+meta:
+  name: "intake_agent"
+  description: "Extract required data from the input document."
+  version: "1.1.0"
+
+model:
+  provider: "google-genai"
+  identifier: "gemini-3.5-flash"
+  parameters:
+    temperature: 0.0
+
+templates:
+  - role: "system"
+    content: |
+      You are a meticulous data extraction expert.
+      You need to extract the following information: 
+      corporation name, established date, ceo, address, phone, document type,
+      is amendment or not, filing date, original filing date and amendment reason
+      total_assets, current_assets, noncurrent_assets, total_liabilities, current_liabilities, noncurrent_liabilities, 
+      total_equity, cash,trade_receivables, inventory, short_term_borrowings, trade_payables
+  
+  - role: "user"
+    content: |
+      Customer Information: {{{ text_file }}}
+      Tables: {{{ tables }}}
