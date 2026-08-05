@@ -1,0 +1,75 @@
+from pathlib import Path
+from dotenv import load_dotenv
+from langchain_core.vectorstores import InMemoryVectorStore
+from pydantic import BaseModel
+from agents.utils import load_config, extract_pdf_pages
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from dotenv import load_dotenv
+import json
+load_dotenv()
+
+# Resolve paths relative to this file so the module works regardless of CWD.
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent
+CONFIG_PATH = HERE / "agents_config.yml"
+CACHE_DIR = REPO_ROOT / "cache"
+# path to policy files
+POLICY_FILES = REPO_ROOT / "policy"
+
+# config file
+config = load_config(CONFIG_PATH)
+
+def chunk_corpus(files_path: Path):
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1600,
+        chunk_overlap=200,
+        length_function=len,
+        is_separator_regex=False,
+    )
+
+    chunked_doc = []
+    for policy in sorted(files_path.glob("*.pdf")):
+        pagen_text = extract_pdf_pages(policy)
+        doc_key = policy.stem
+
+        for page in pagen_text:
+            metadata = [{"source": doc_key, "page": page["page"]}]
+
+            texts = text_splitter.create_documents([page["text"]], metadatas=metadata)
+
+            chunked_doc.extend(texts)
+
+    return chunked_doc
+
+def build_index(files_path: Path, out_path: Path, embedding):
+    chunks = chunk_corpus(files_path=files_path)
+
+    if out_path.exists():
+        print(f"index exists: {out_path} - delete it to rebuild!")
+        return
+
+    vector_store = InMemoryVectorStore(embedding)
+
+    vector_store.add_documents(chunks)
+    vector_store.dump(out_path)
+
+def load_index(index_path: Path, embedding):
+    return InMemoryVectorStore.load(index_path, embedding)
+
+if __name__ == "__main__":
+    index_file = CACHE_DIR / "index_cache.json"
+
+    gemini_embedding = GoogleGenerativeAIEmbeddings(
+        model="gemini-embedding-2",
+        output_dimensionality=768,
+    )
+
+    build_index(files_path=POLICY_FILES, out_path=index_file, embedding=gemini_embedding)
+
+    store = load_index(index_file, embedding=gemini_embedding)
+
+    results = store.similarity_search_with_score("자기자본 전액잠식", k=5)
+
+    for doc, score in results:
+        print(f"[SIM:{score}] {doc.page_content}\n{doc.metadata}\n\n")

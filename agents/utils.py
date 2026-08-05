@@ -17,6 +17,15 @@ def extract_pdf_text(file_path: str | Path) -> str:
                 text += page_text + "\n"
     return text
 
+def extract_pdf_pages(file_path: str | Path) -> list[dict]:
+    pagen_text = []
+    with pdfplumber.open(file_path) as pdf:
+        for page_n, page in enumerate(pdf.pages, start=1):
+            page_text = page.extract_text()
+            if page_text:
+               pagen_text.append({"page": page_n, "text": page_text})
+    return pagen_text
+
 def row_to_md(row: list[str | None]) -> str:
     cells = [cell or "" for cell in row]
     line = " | ".join(cells)
