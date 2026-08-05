@@ -17,10 +17,12 @@ wheels/
 
 # directories
 Raw Files
-eval
 cache
+eval/runs
+eval/fixtures
 
 # files
 WORKLOG.md
 tests/ideas.ipynb
 scratch.py
+eval/run.py

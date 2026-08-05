@@ -1,12 +1,9 @@
 from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.vectorstores import InMemoryVectorStore
-from pydantic import BaseModel
 from agents.utils import load_config, extract_pdf_pages
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from dotenv import load_dotenv
-import json
 load_dotenv()
 
 # Resolve paths relative to this file so the module works regardless of CWD.

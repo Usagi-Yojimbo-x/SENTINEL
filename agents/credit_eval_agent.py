@@ -4,7 +4,6 @@ from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel
 from agents.utils import load_config, extract_pdf_text, extract_pdf_pages
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from dotenv import load_dotenv
 load_dotenv()
@@ -20,7 +19,6 @@ config = load_config(CONFIG_PATH)
 
 # path to policy files
 policy_files = REPO_ROOT / "policy"
-
 
 
 if __name__ == "__main__":
