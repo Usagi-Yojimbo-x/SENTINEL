@@ -1,3 +1,4 @@
+from importlib.metadata import files
 from pathlib import Path
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
@@ -73,16 +74,20 @@ def run_intake(file_path: str | Path, config: dict | None = None) -> Extracted:
 
     chain = prompt | llm.with_structured_output(Extracted)
 
-    text_file = extract_pdf_text(file_path)
+    # it doesnt know which file they come from anymore/ leave at this for now
+    text_file = ""
+    tables_str = ""
+    for pdf in sorted(file_path.glob("*.pdf")):
+        text_file += extract_pdf_text(file_path)
 
-    tables = extract_pdf_tables(file_path)
-    tables_str = entries_to_md(tables)
+        tables = extract_pdf_tables(file_path)
+        tables_str += entries_to_md(tables)
 
     return chain.invoke({"text_file": text_file, "tables": tables_str})
 
 
 if __name__ == "__main__":
-    pdf = REPO_ROOT / "Raw Files" / "[이앤케이][정정]감사보고서(2026.07.20).pdf"
-    result = run_intake(pdf)
+    case = REPO_ROOT / "Raw Files" / "Case1"
+    result = run_intake(case)
     print(result.model_dump_json(indent=2, exclude_none=False))
 
