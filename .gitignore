@@ -17,12 +17,9 @@ wheels/
 
 # directories
 Raw Files
-cache
-eval/runs
-eval/fixtures
+cache/parse
 
 # files
 WORKLOG.md
 tests/ideas.ipynb
 scratch.py
-eval/run.py

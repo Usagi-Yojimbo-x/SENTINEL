@@ -55,7 +55,7 @@ def load_index(index_path: Path, embedding):
     return InMemoryVectorStore.load(index_path, embedding)
 
 if __name__ == "__main__":
-    index_file = CACHE_DIR / "index_cache.json"
+    index_file = CACHE_DIR / "index" / "index_cache.json"
 
     gemini_embedding = GoogleGenerativeAIEmbeddings(
         model="gemini-embedding-2",
