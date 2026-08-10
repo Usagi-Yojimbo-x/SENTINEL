@@ -1,12 +1,9 @@
 from pathlib import Path
-from dotenv import load_dotenv
-from langchain.chat_models import init_chat_model
-from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel
 from agents.retrieval import chunk_corpus
 from agents.utils import load_config, extract_pdf_text, extract_pdf_pages
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from dotenv import load_dotenv
+
 load_dotenv()
 
 
@@ -28,8 +25,6 @@ if __name__ == "__main__":
         model="gemini-embedding-2",
         output_dimensionality=768,
     )
-    vectors = embeddings.embed_documents(
-        [c.page_content for c in chunks]
-    )
+    vectors = embeddings.embed_documents([c.page_content for c in chunks])
 
     print(len(vectors), len(vectors[0]))

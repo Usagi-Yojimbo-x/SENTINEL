@@ -9,19 +9,22 @@ from langchain_core.messages.content import (
     create_text_block,
 )
 from pydantic import BaseModel
-from typing import Literal, TypeVar
-from .inventory import walk_inventory, classify_file, FileRecord
+from typing import TypeVar
+from .inventory import walk_inventory, FileRecord
+from .schema import BizReg, Extracted
 from .utils import (
     load_config,
-    extract_pdf_text,
+    extract_pdf_pages,
     extract_pdf_tables,
     entries_to_md,
+    pages_to_md,
     file_to_b64,
     mime_for,
     cache_key,
     cache_read,
     cache_write,
 )
+
 load_dotenv()
 
 # Resolve paths relative to this file so the module works regardless of CWD.
@@ -30,65 +33,14 @@ REPO_ROOT = HERE.parent
 CONFIG_PATH = HERE / "agents_config.yml"
 
 # Paid responses live here. Nothing in this directory is regenerable for free.
-CACHE_DIR = REPO_ROOT / "cache" / "llm"
-RAW_CACHE_DIR = CACHE_DIR / "raw"
+LLM_CACHE_DIR = REPO_ROOT / "cache" / "llm"
+RAW_CACHE_DIR = LLM_CACHE_DIR / "raw"
+PARSED_CACHE_DIR = LLM_CACHE_DIR / "parsed"
 
 config = load_config(CONFIG_PATH)
 
 T = TypeVar("T", bound=BaseModel)
 
-# --- Extraction schema -------------------------------------------------------
-class EntityInfo(BaseModel):
-    corp_name: str
-    established_date: str
-    ceo: str
-    address: str
-    phone: str
-
-
-class Header(BaseModel):
-    doc_type: str
-    is_amendment: bool
-    filing_date: str
-    original_filing_date: str | None
-    amendment_reason: str | None
-
-
-class BizReg(BaseModel):
-    brn: str | None                                            # 등록번호
-    tax_type: Literal["individual", "corporation"] | None      # 과세유형
-    company_name: str | None                                   # 상호
-    representative: str | None                                 # 성명
-    business_start_date: str | None                            # 개업연월일
-    address: str | None                                        # 사업장 소재지
-    business_type: list[str] | None                            # 업태
-    business_item: list[str] | None                            # 종목
-
-
-class LineItem(BaseModel):
-    value: int
-    unit: str
-    page: str
-    fy: int | None
-
-class BalanceSheet(BaseModel):
-    total_assets: LineItem | None           # 자산총계
-    current_assets: LineItem | None         # 유동자산
-    noncurrent_assets: LineItem | None      # 비유동자산
-    total_liabilities: LineItem | None      # 부채총계
-    current_liabilities: LineItem | None    # 유동부채
-    noncurrent_liabilities: LineItem | None # 비유동부채
-    total_equity: LineItem | None           # 자본총계
-    cash: LineItem | None                   # 현금및현금성자산
-    trade_receivables: LineItem | None      # 매출채권
-    inventory: LineItem | None              # 재고자산
-    short_term_borrowings: LineItem | None  # 단기차입금
-    trade_payables: LineItem | None
-
-class Extracted(BaseModel):
-    header: Header
-    entity_info: EntityInfo
-    balance_sheet: BalanceSheet
 
 # Doc types that arrive as a scan → (schema, prompt key in agents_config.yml).
 # Adding 납세증명서 or 등기부등본 later is one entry plus a model.
@@ -97,24 +49,65 @@ VISION_DOCS: dict[str, tuple[type[BaseModel], str]] = {
 }
 
 
+def build_chain(config: dict, schema: type[T]):
+    """
+    Prompt | model, wired for structured output into `schema`.
+    Args:
+        config: config dict holding `model` and `templates`
+        schema: Pydantic model the chain must fill
+    Returns:
+        A runnable chain returning `schema`
+    """
+    llm = init_chat_model(
+        model=config["model"]["identifier"],
+        model_provider=config["model"]["provider"],
+        **config["model"].get("parameters", {}),
+    )
+
+    prompt = ChatPromptTemplate.from_messages(
+        # load templates from the yaml file / need to restructure yaml file and loading template later
+        [(t["role"], t["content"]) for t in config["templates"]],
+        template_format="mustache",
+    )
+
+    return prompt | llm.with_structured_output(schema)
+
+
 def extract_from_img(
     record: FileRecord,
     schema: type[T],
     template_key: str,
     config: dict | None = None,
 ) -> T:
-    """Fill `schema` from a scanned document. Knows nothing about any doc type."""
+    """
+    Fill `schema` from a scanned document.
+    1. Create hash-key from file.has, model, prompt, and schema.
+    2. Find in the parsed cache with hask-key. If found, return.
+    3. Get mime type and base64-encoded bytes from file's path.
+    4. Create blocks according to mime type.
+    5. Run the model. Raw Cached. If parsing error, raise. Parsed Cached.
+    Args:
+        record: FileRecord
+        schema: Pydantic model to fill
+        template_key: Key in agents_config.yml to use for prompt template
+        config: Optional config dict to override defaults
+    Returns:
+        T filled with data from the document
+    """
+    # load model and prompts from config
     config = config or load_config(CONFIG_PATH)
     prompt_text = config["prompts"][template_key]
     model_config = config["vision_model"]
 
+    # Check Parsed_Cache first. If we have a valid response, we're done.'
     key = cache_key(record.hash, model_config["identifier"], prompt_text, schema)
-    cached = cache_read(CACHE_DIR, key)
+    cached = cache_read(PARSED_CACHE_DIR, key)
     if cached is not None:
         return schema.model_validate(cached)
 
     # Records store paths relative to REPO_ROOT, so rejoin before reading.
     path = REPO_ROOT / record.path
+    # get mime type and base64-encoded bytes from file's path
     mime = mime_for(path)
     b64 = file_to_b64(path)
 
@@ -131,9 +124,7 @@ def extract_from_img(
         **model_config.get("parameters", {}),
     )
 
-    message = HumanMessage(
-        content_blocks=[create_text_block(prompt_text), doc_block]
-    )
+    message = HumanMessage(content_blocks=[create_text_block(prompt_text), doc_block])
     response = llm.with_structured_output(schema, include_raw=True).invoke([message])
 
     # Persist before validating. A schema mismatch must not cost us the response
@@ -146,42 +137,62 @@ def extract_from_img(
         )
 
     parsed = response["parsed"]
-    cache_write(CACHE_DIR, key, parsed.model_dump(mode="json"))
+    cache_write(PARSED_CACHE_DIR, key, parsed.model_dump(mode="json"))
     return parsed
+
+def extract_from_pdf(record: FileRecord, config: dict | None = None) -> tuple[str, str]:
+    """
+    Extract data from a PDF file.
+    Args:
+        record: FileRecord class (name, path, kind, hash, type)
+        config: config | None
+    Returns:
+        Extracted schema
+    """
+
+    # Records store paths relative to REPO_ROOT, so rejoin before reading.
+    pdf = REPO_ROOT / record.path
+
+    pages = extract_pdf_pages(pdf)
+    if not pages:
+        raise ValueError(f"no text layer extracted: file{pdf}")
+    pages_md = pages_to_md(pages, record.name)
+
+    tables = extract_pdf_tables(pdf)
+    if not tables:
+        raise ValueError(f"no tables extracted: file{pdf}")
+    tables_md = entries_to_md(tables, record.name)
+
+    return pages_md, tables_md
 
 
 def run_intake(records: list[FileRecord], config: dict | None = None) -> Extracted:
+    """
+    Take a list of FileRecords and extract data from them.
+    Args:
+        records: FileList
+        config: config | None
+
+    Returns:
+        Extracted schema
+    """
     config = config or load_config(CONFIG_PATH)
 
-    llm = init_chat_model(
-        model=config["model"]["identifier"],
-        model_provider=config["model"]["provider"],
-        **config["model"].get("parameters", {}),
-    )
+    chain = build_chain(config, Extracted)
 
-    prompt = ChatPromptTemplate.from_messages(
-        # load templates from the yaml file / need to restructure yaml file and loading template later
-        [(t["role"], t["content"]) for t in config["templates"]],
-        template_format="mustache",
-    )
-
-    chain = prompt | llm.with_structured_output(Extracted)
-
-    # it doesnt know which file they come from anymore/ leave at this for now
-    text_file = ""
-    tables_str = ""
+    # Every block carries its own `source:<file> page:<n>` header, so a value
+    # stays traceable to the document it was read from once files are merged.
+    text_blocks = []
+    table_blocks = []
     for record in records:
-        pdf = REPO_ROOT / record.path
-        text_file += extract_pdf_text(pdf)
-        if not text_file.strip():
-            raise ValueError(f"no text layer extracted: file{pdf}")
+        pages_md, tables_md = extract_from_pdf(record, config)
 
-        tables = extract_pdf_tables(pdf)
-        tables_str += entries_to_md(tables)
-        if not tables_str:
-            raise ValueError(f"no tables extracted: file{pdf}")
+        text_blocks.append(pages_md)
+        table_blocks.append(tables_md)
 
-    return chain.invoke({"text_file": text_file, "tables": tables_str})
+    return chain.invoke(
+        {"text_file": "\n\n".join(text_blocks), "tables": "\n\n".join(table_blocks)}
+    )
 
 
 def run_case(case_dir: Path, config: dict | None = None) -> dict[str, BaseModel]:
@@ -213,4 +224,3 @@ if __name__ == "__main__":
     for doc_type, result in run_case(case).items():
         print(f"--- {doc_type} ---")
         print(result.model_dump_json(indent=2, exclude_none=False))
-

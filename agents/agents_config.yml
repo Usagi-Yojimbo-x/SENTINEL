@@ -41,7 +41,14 @@ templates:
       is amendment or not, filing date, original filing date and amendment reason
       total_assets, current_assets, noncurrent_assets, total_liabilities, current_liabilities, noncurrent_liabilities, 
       total_equity, cash,trade_receivables, inventory, short_term_borrowings, trade_payables
-  
+
+      Every text and table block is preceded by a header of the form
+      "source:<file name> page:<number>". For each line item you extract, copy
+      that block's file name into `source` and its number into `page`. Page
+      numbers restart in every document, so `page` is only meaningful together
+      with `source`. Never infer either value — take them from the header of the
+      block the number was actually read from.
+
   - role: "user"
     content: |
       Customer Information: {{{ text_file }}}

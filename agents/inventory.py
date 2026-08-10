@@ -11,6 +11,7 @@ REPO_ROOT = HERE.parent.parent
 KIND = Literal["pdf", "image"]
 DOC_TYPE = Literal["audit_report", "business_registration", "unknown"]
 
+
 class FileRecord(BaseModel):
     name: str
     path: Path
@@ -44,9 +45,11 @@ def walk_inventory(case_dir: Path) -> list[FileRecord]:
             # folder isn't part of the application.
             continue
 
-        file_info = {"name": unicodedata.normalize("NFC", path.name),
-                "path": path.relative_to(REPO_ROOT),
-                "kind": kind}
+        file_info = {
+            "name": unicodedata.normalize("NFC", path.name),
+            "path": path.relative_to(REPO_ROOT),
+            "kind": kind,
+        }
 
         with path.open("rb") as f:
             file_info["hash"] = hashlib.file_digest(f, "sha256").hexdigest()
@@ -57,6 +60,7 @@ def walk_inventory(case_dir: Path) -> list[FileRecord]:
         files.append(file_info)
 
     return files
+
 
 def classify_file(file: FileRecord) -> DOC_TYPE:
     # Records store paths relative to REPO_ROOT, so rejoin before opening —
@@ -76,7 +80,7 @@ def classify_file(file: FileRecord) -> DOC_TYPE:
         return "business_registration"
     return "unknown"
 
+
 if __name__ == "__main__":
     files = walk_inventory(REPO_ROOT / "Raw Files" / "Case1")
     print(files)
-

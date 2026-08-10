@@ -3,6 +3,7 @@
 Demo mode only: renders cached JSON from eval/runs and eval/fixtures next to the
 source page. It never calls the model, so it costs nothing and needs no API key.
 """
+
 import io
 import json
 import sys
@@ -158,7 +159,7 @@ with left:
         }
         for key, item in balance_sheet.items()
     ]
-    st.dataframe(rows, width='stretch', hide_index=True)
+    st.dataframe(rows, width="stretch", hide_index=True)
 
     st.subheader("Invariants")
     results = check(balance_sheet)
@@ -195,7 +196,7 @@ with right:
         index = st.number_input(
             f"Page (1–{total})", min_value=1, max_value=total, value=default, step=1
         )
-        st.image(render_page(pdf_path, int(index), dpi), width='stretch')
+        st.image(render_page(pdf_path, int(index), dpi), width="stretch")
 
 with st.expander("Raw extraction JSON"):
     st.json(data)

@@ -4,6 +4,7 @@
 No PDF, no kernel, no API call, so most of this runs in milliseconds and costs
 nothing.
 """
+
 import unicodedata
 from pathlib import Path
 
@@ -31,12 +32,13 @@ def split_at_separator(md: str) -> tuple[list[str], list[str]]:
     """(header lines, body lines) either side of the markdown separator."""
     lines = md.split("\n")
     sep = next(i for i, line in enumerate(lines) if line.startswith("|---"))
-    return lines[:sep], lines[sep + 1:]
+    return lines[:sep], lines[sep + 1 :]
 
 
 # --- row_to_md ---------------------------------------------------------------
 def test_row_renders_pipe_delimited():
     assert row_to_md(["자산총계", "18,695,212,783"]) == "| 자산총계 | 18,695,212,783 |"
+
 
 def test_row_treats_none_as_an_empty_cell():
     assert row_to_md(["자산총계", None]) == "| 자산총계 |  |"
@@ -49,11 +51,16 @@ def test_row_flattens_embedded_newlines():
 
 # --- table_to_md: behaviour that already holds -------------------------------
 
+
 def test_real_header_row_stays_in_the_header():
-    header, body = split_at_separator(table_to_md([
-        ["과 목", "제 10(당) 기"],
-        ["자산총계", "18,695,212,783"],
-    ]))
+    header, body = split_at_separator(
+        table_to_md(
+            [
+                ["과 목", "제 10(당) 기"],
+                ["자산총계", "18,695,212,783"],
+            ]
+        )
+    )
     assert header == ["| 과 목 | 제 10(당) 기 |"]
     assert body == ["| 자산총계 | 18,695,212,783 |"]
 
@@ -76,13 +83,18 @@ def test_no_row_is_dropped():
 # That holds whether the fix emits an empty header or carries the real one
 # forward from the previous page — so the test doesn't prejudge the design.
 
+
 def test_continuation_table_keeps_every_row_in_the_body():
     # pdfplumber page 9: 재무상태표 continues, so row 0 is data, not a header.
-    _, body = split_at_separator(table_to_md([
-        ["미지급비용(주석6)", "10,651,219"],
-        ["Ⅱ. 비유동부채", "1,486,925,300"],
-        ["부 채 총 계", "10,494,209,812"],
-    ]))
+    _, body = split_at_separator(
+        table_to_md(
+            [
+                ["미지급비용(주석6)", "10,651,219"],
+                ["Ⅱ. 비유동부채", "1,486,925,300"],
+                ["부 채 총 계", "10,494,209,812"],
+            ]
+        )
+    )
     joined = "\n".join(body)
     assert "미지급비용(주석6)" in joined, "a data row was promoted into the header"
     assert "Ⅱ. 비유동부채" in joined
@@ -92,6 +104,7 @@ def test_continuation_table_keeps_every_row_in_the_body():
 # --- latent bugs, decision not yet made --------------------------------------
 # xfail(strict=True) means "fails today, on purpose". When you fix one, pytest
 # reports XPASS and the suite goes red — that's the reminder to delete the marker.
+
 
 @pytest.mark.xfail(strict=True, reason="table[0] raises IndexError on an empty table")
 def test_empty_table_does_not_crash():
@@ -112,6 +125,7 @@ def test_ragged_rows_raise():
 
 
 # --- smoke tests over the real filing (slower: opens the PDF) ----------------
+
 
 def test_extract_pdf_text():
     pdf = audit_report()

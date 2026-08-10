@@ -4,14 +4,16 @@ from typing import Literal
 import json
 
 HERE = Path(__file__).resolve().parent
+# path to the directory containing the JSON files
 files_path = HERE / "runs"
 
 UNIT_SCALE = {
-    '원': 1,
-    '천원': 1000,
-    '만원': 10000,
-    '백만원': 1000000,
+    "원": 1,
+    "천원": 1000,
+    "만원": 10000,
+    "백만원": 1000000,
 }
+
 
 @dataclass
 class Invariant:
@@ -19,28 +21,44 @@ class Invariant:
     status: Literal["pass", "fail", "skip"]
     detail: str = ""
 
-def normalize(bal_sheet: dict) -> tuple[dict[str, int] ,list[Invariant]]:
-    """Scale every present line to 원, Returns (values, problems)"""
+
+def normalize(bal_sheet: dict) -> tuple[dict[str, int], list[Invariant]]:
+    """
+    Scale the values in the balance sheet to integer won.
+    Args:
+        bal_sheet: Dict of balance sheet items.
+
+    Returns:
+        Tuple of normalized values: dict(str, int) and a list of problems: list[Invariant].
+    """
     norm_values, problems = {}, []
     for key, item in bal_sheet.items():
+        # Skip missing values.
         if item is None:
             continue
-        scale = UNIT_SCALE.get(item['unit'])
+        scale = UNIT_SCALE.get(item["unit"])
 
+        # add unknown unit to the list of problems
         if scale is None:
-            problems.append(Invariant(f"unit:{key}",
-                                      "fail",
-                                      f"unknown unit {item['unit']!r}"))
+            problems.append(
+                Invariant(f"unit:{key}", "fail", f"unknown unit {item['unit']!r}")
+            )
             continue
-        norm_values[key] = scale * item['value']
+        # normalize the value
+        norm_values[key] = scale * item["value"]
 
     return norm_values, problems
 
+
 # (name, total, parts) — each total must equal the sum of its parts.
 IDENTITIES = [
-    ('assets_balance', 'total_assets', ('total_liabilities', 'total_equity')),
-    ('assets_split', 'total_assets', ('current_assets', 'noncurrent_assets')),
-    ('liabilities_split', 'total_liabilities', ('current_liabilities', 'noncurrent_liabilities')),
+    ("assets_balance", "total_assets", ("total_liabilities", "total_equity")),
+    ("assets_split", "total_assets", ("current_assets", "noncurrent_assets")),
+    (
+        "liabilities_split",
+        "total_liabilities",
+        ("current_liabilities", "noncurrent_liabilities"),
+    ),
 ]
 
 
@@ -62,7 +80,9 @@ def check(bal_sheet: dict) -> list[Invariant]:
         if lhs == rhs:
             results.append(Invariant(name, "pass"))
         else:
-            results.append(Invariant(name, "fail", f"{lhs:,} != {rhs:,} (off by {lhs - rhs:,})"))
+            results.append(
+                Invariant(name, "fail", f"{lhs:,} != {rhs:,} (off by {lhs - rhs:,})")
+            )
 
     return results
 
@@ -72,7 +92,8 @@ def report(files_path: Path) -> None:
         doc_key = run_file.stem
         data = json.loads(run_file.read_text(encoding="utf-8"))
 
-        results = check(data['balance_sheet'])
+        results = check(data["balance_sheet"])
+        # count failed checks
         failed = sum(1 for r in results if r.status == "fail")
 
         print(f"\n{doc_key} — {failed} failed / {len(results)} checks")
@@ -82,4 +103,3 @@ def report(files_path: Path) -> None:
 
 if __name__ == "__main__":
     report(files_path)
-
