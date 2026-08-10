@@ -9,6 +9,29 @@ model:
   parameters:
     temperature: 0.0
 
+# Kept separate from `model` so the text-only audit-report path can never be
+# billed at vision prices by accident.
+vision_model:
+  provider: "google-genai"
+  identifier: "gemini-3.5-flash"
+  parameters:
+    temperature: 0.0
+
+prompts:
+  business_registration: |
+    You are reading a photograph of a Korean 사업자등록증 (business registration
+    certificate) issued by the 국세청. Extract the fields defined by the schema.
+
+    Rules:
+    - Return null for any field you cannot read with confidence. Never guess.
+      A null is a correct answer; an invented value is not.
+    - Transcribe 등록번호 digit for digit, keeping the hyphens.
+    - 업태 and 종목 may each list several values. Return every one of them.
+    - Dates are printed as "2017 년 12 월 28 일". Return them as 2017-12-28.
+    - 과세유형 is printed in parentheses under the title. Map 간이과세자 and
+      일반과세자 to "individual", and 법인사업자 to "corporation".
+    - A 국세청 watermark overlaps the middle of the page. Read through it.
+
 templates:
   - role: "system"
     content: |

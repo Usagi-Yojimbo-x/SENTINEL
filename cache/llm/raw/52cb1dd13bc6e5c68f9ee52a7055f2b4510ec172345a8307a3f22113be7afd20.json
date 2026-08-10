@@ -1,0 +1,34 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\n  \"brn\": \"744-09-00869\",\n  \"tax_type\": \"individual\",\n  \"company_name\": \"플라워카페티젤\",\n  \"representative\": \"이미정\",\n  \"business_start_date\": \"2017-12-28\",\n  \"address\": \"충청남도 천안시 동남구 청수10길 4-63, 1층 101호(청당동)\",\n  \"business_type\": [\n    \"음식점업\",\n    \"소매업\"\n  ],\n  \"business_item\": [\n    \"커피숍\",\n    \"생화, 화분\"\n  ]\n}",
+      "extras": {
+        "signature": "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"
+      }
+    }
+  ],
+  "additional_kwargs": {},
+  "response_metadata": {
+    "finish_reason": "STOP",
+    "model_name": "gemini-3.5-flash",
+    "safety_ratings": [],
+    "model_provider": "google_genai"
+  },
+  "type": "ai",
+  "name": null,
+  "id": "lc_run--019fe546-1053-70f2-acd5-c32168ac460d-0",
+  "tool_calls": [],
+  "invalid_tool_calls": [],
+  "usage_metadata": {
+    "input_tokens": 1263,
+    "output_tokens": 996,
+    "total_tokens": 2259,
+    "input_token_details": {
+      "cache_read": 0
+    },
+    "output_token_details": {
+      "reasoning": 826
+    }
+  }
+}

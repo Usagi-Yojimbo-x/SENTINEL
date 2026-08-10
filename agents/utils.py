@@ -1,11 +1,62 @@
+import base64
+import hashlib
+import json
 import yaml
 from pathlib import Path
 import pdfplumber
+from pydantic import BaseModel
 
 
 def load_config(path: Path) -> dict:
     with open(path) as f:
         return yaml.safe_load(f)
+
+
+MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".pdf": "application/pdf",
+}
+
+
+def file_to_b64(file_path: Path) -> str:
+    return base64.b64encode(file_path.read_bytes()).decode()
+
+
+def mime_for(file_path: Path) -> str:
+    mime = MIME_TYPES.get(file_path.suffix.lower())
+    if mime is None:
+        raise ValueError(f"unsupported file type: {file_path}")
+    return mime
+
+
+def cache_key(file_hash: str, model_id: str, prompt: str, schema: type[BaseModel]) -> str:
+    # Hash the prompt and the schema themselves instead of a hand-maintained
+    # version number — editing either invalidates the entry on its own, so a
+    # stale answer can't survive a prompt tweak nobody remembered to bump.
+    parts = [
+        file_hash,
+        model_id,
+        prompt,
+        json.dumps(schema.model_json_schema(), sort_keys=True),
+    ]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def cache_read(cache_dir: Path, key: str) -> dict | None:
+    path = cache_dir / f"{key}.json"
+    if not path.exists():
+        return None
+    with path.open() as f:
+        return json.load(f)
+
+
+def cache_write(cache_dir: Path, key: str, payload: dict) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    # ensure_ascii=False so Korean stays readable on disk.
+    with (cache_dir / f"{key}.json").open("w") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def extract_pdf_text(file_path: str | Path) -> str:
@@ -65,3 +116,5 @@ def extract_pdf_tables(file_path: str | Path) -> list[dict]:
 
 def entries_to_md(entries: list[dict]) -> str:
     return "\n\n".join(f"page:{entry['page']}\n{entry['table']}" for entry in entries)
+
+
