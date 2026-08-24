@@ -1,30 +1,29 @@
-from pathlib import Path
-from agents.retrieval import chunk_corpus
-from agents.utils import load_config, extract_pdf_text, extract_pdf_pages
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from dotenv import load_dotenv
+"""Credit evaluation — consumes a CreditCase, produces derived variables.
 
-load_dotenv()
+The handoff from intake is a Pydantic model, not a file: `evaluate` takes a
+`CreditCase` and returns `Derived`. That keeps it a pure function — no I/O, no
+model call, nothing to mock — so a case assembled offline from `eval/runs/`
+drives it exactly like a live one.
+
+This module never builds a case. It does not know where one comes from, which is
+why importing it costs nothing: reaching for `process` here would pull the
+whole extraction stack — LangChain, pdfplumber, the DART client — into a module
+that only divides numbers. `orchestrator.py` owns the direction instead.
+
+The arithmetic lives in `ratios.py`, which already owns financial computation
+over normalized line items.
+
+This produces variables, not a rating and not a decision. The grade belongs to
+the CRS — the bank's own obligor model, invoked through `crs.py` and never
+reimplemented here — and `orchestrator.py` composes the two. Deriving a grade
+from these ratios would rebuild a model whose governance sits elsewhere.
+"""
+
+from .ratios import derive
+from .schema import CreditCase, Derived
 
 
-# Resolve paths relative to this file so the module works regardless of CWD.
-HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent
-CONFIG_PATH = HERE / "agents_config.yml"
+def evaluate(case: CreditCase) -> Derived:
+    """Compute every derived (L2) variable for one case."""
+    return derive(case)
 
-# config file
-config = load_config(CONFIG_PATH)
-
-# path to policy files
-policy_files = REPO_ROOT / "policy"
-
-
-if __name__ == "__main__":
-    chunks = chunk_corpus(policy_files)
-    embeddings = GoogleGenerativeAIEmbeddings(
-        model="gemini-embedding-2",
-        output_dimensionality=768,
-    )
-    vectors = embeddings.embed_documents([c.page_content for c in chunks])
-
-    print(len(vectors), len(vectors[0]))

@@ -1,0 +1,34 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\n  \"brn\": \"744-09-00869\",\n  \"tax_type\": \"individual\",\n  \"company_name\": \"플라워카페티젤\",\n  \"representative\": \"이미정\",\n  \"business_start_date\": \"2017-12-28\",\n  \"address\": \"충청남도 천안시 동남구 청수10길 4-63, 1층 101호(청당동)\",\n  \"business_type\": [\n    \"음식점업\",\n    \"소매업\"\n  ],\n  \"business_item\": [\n    \"커피숍\",\n    \"생화, 화분\"\n  ]\n}",
+      "extras": {
+        "signature": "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"
+      }
+    }
+  ],
+  "additional_kwargs": {},
+  "response_metadata": {
+    "finish_reason": "STOP",
+    "model_name": "gemini-3.5-flash",
+    "safety_ratings": [],
+    "model_provider": "google_genai"
+  },
+  "type": "ai",
+  "name": null,
+  "id": "lc_run--01a00c9d-e8fd-76b2-91f8-d3cd1d073bf3-0",
+  "tool_calls": [],
+  "invalid_tool_calls": [],
+  "usage_metadata": {
+    "input_tokens": 1263,
+    "output_tokens": 890,
+    "total_tokens": 2153,
+    "input_token_details": {
+      "cache_read": 0
+    },
+    "output_token_details": {
+      "reasoning": 720
+    }
+  }
+}

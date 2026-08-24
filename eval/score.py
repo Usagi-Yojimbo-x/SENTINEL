@@ -87,18 +87,29 @@ def check(bal_sheet: dict) -> list[Invariant]:
     return results
 
 
+def statements(data: dict) -> list[tuple[int | None, dict]]:
+    """(fy, balance_sheet) for every fiscal year in a run.
+
+    A 감사보고서 prints 당기 and 전기, so one run holds more than one year.
+    """
+    return [(s["fy"], s["balance_sheet"]) for s in data["financials"]["statements"]]
+
+
 def report(files_path: Path) -> None:
     for run_file in sorted(files_path.glob("*.json")):
         doc_key = run_file.stem
         data = json.loads(run_file.read_text(encoding="utf-8"))
 
-        results = check(data["balance_sheet"])
-        # count failed checks
-        failed = sum(1 for r in results if r.status == "fail")
+        for fy, bal_sheet in statements(data):
+            results = check(bal_sheet)
+            # count failed checks
+            failed = sum(1 for r in results if r.status == "fail")
 
-        print(f"\n{doc_key} — {failed} failed / {len(results)} checks")
-        for r in results:
-            print(f"  [{r.status:4}] {r.name}" + (f" — {r.detail}" if r.detail else ""))
+            print(f"\n{doc_key} FY{fy} — {failed} failed / {len(results)} checks")
+            for r in results:
+                print(
+                    f"  [{r.status:4}] {r.name}" + (f" — {r.detail}" if r.detail else "")
+                )
 
 
 if __name__ == "__main__":

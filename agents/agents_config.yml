@@ -1,6 +1,6 @@
 meta:
-  name: "intake_agent"
-  description: "Extract required data from the input document."
+  name: "processing_agent"
+  description: "Read a filing's 주석; the form and ACODE supply everything else."
   version: "1.1.0"
 
 model:
@@ -9,47 +9,132 @@ model:
   parameters:
     temperature: 0.0
 
-# Kept separate from `model` so the text-only audit-report path can never be
-# billed at vision prices by accident.
-vision_model:
-  provider: "google-genai"
-  identifier: "gemini-3.5-flash"
-  parameters:
-    temperature: 0.0
-
-prompts:
-  business_registration: |
-    You are reading a photograph of a Korean 사업자등록증 (business registration
-    certificate) issued by the 국세청. Extract the fields defined by the schema.
-
-    Rules:
-    - Return null for any field you cannot read with confidence. Never guess.
-      A null is a correct answer; an invented value is not.
-    - Transcribe 등록번호 digit for digit, keeping the hyphens.
-    - 업태 and 종목 may each list several values. Return every one of them.
-    - Dates are printed as "2017 년 12 월 28 일". Return them as 2017-12-28.
-    - 과세유형 is printed in parentheses under the title. Map 간이과세자 and
-      일반과세자 to "individual", and 법인사업자 to "corporation".
-    - A 국세청 watermark overlaps the middle of the page. Read through it.
-
 templates:
   - role: "system"
     content: |
-      You are a meticulous data extraction expert.
-      You need to extract the following information: 
-      corporation name, established date, ceo, address, phone, document type,
-      is amendment or not, filing date, original filing date and amendment reason
-      total_assets, current_assets, noncurrent_assets, total_liabilities, current_liabilities, noncurrent_liabilities, 
-      total_equity, cash,trade_receivables, inventory, short_term_borrowings, trade_payables
+      You are a meticulous data extraction expert reading a Korean 감사보고서.
+      Extract the fields defined by the schema, and nothing you cannot read.
+      A null is a correct answer; an invented value is not.
+
+      IDENTITY
+      `corp_name` is 회사명 exactly as the filing prints it, 주식회사 and all.
+      `filing_date` is the date this report was filed.
+
+      FINANCIAL STATEMENTS — ONE ENTRY PER FISCAL YEAR
+      재무상태표 and 손익계산서 each print two columns side by side: 제 N(당) 기
+      and 제 N-1(전) 기. These are two different fiscal years and must become two
+      separate entries in `statements`. Never merge them, and never read one
+      column's number into the other year.
+      - `fy` is the calendar year the period ends in. The statement header prints
+        it: "제 10 기 2025년 01월 01일부터 2025년 12월 31일까지" is fy 2025.
+      - Fill `balance_sheet` from 재무상태표 and `income_statement` from
+        손익계산서 for that same column.
+      - Every line item carries its own `unit` and `fy`. `fy` must match the
+        entry it sits in — it is a check on which column you read.
+      - A number in parentheses is negative: "(2,834,061,291)" is
+        -2834061291. This is not decoration. A company in 자본잠식 prints a
+        negative 자본총계, and dropping the sign breaks 자산 = 부채 + 자본.
+      - A dash or an empty cell means the line is absent, not zero. Return null.
+
+      GUARANTEES — 주석 우발채무와 약정사항
+      Read the table of 담보와 지급보증 the company *receives* (제공자, 보증내역,
+      보증제공처, 보증금액), one entry per row, plus 합계 into `total`.
+      - Set `ceo_personal_guarantee` true when the prose says the 대표이사
+        provides 지급보증 or 연대보증.
+      - Set `ceo_collateral` true when 대표이사 개인 자산 (부동산 등) is pledged.
+      - `note` is the surrounding prose verbatim.
+      Amounts in these notes are often 천원, not 원. Read the unit from the page.
+
+      EXPOSURE — interest-bearing debt
+      단기차입금, 장기차입금, 유동성장기부채 from 재무상태표, cross-checked
+      against 주석 차입금. `existing_total` is their sum as the filing reports it;
+      return null rather than adding numbers the filing does not add itself.
+
+      COLLATERAL — 제공받은 담보자산
+      Read the table of 담보 the company *receives*, one entry per row: 종류 into
+      `kind` (부동산, 주식, 예금 …), 설정권자 or 제공자 into `provider`, 설정금액
+      into `registered_amount`, and 내용 verbatim into `note`.
+      - 설정금액 is the amount registered against the asset, not what the asset is
+        worth. Never report it as an appraisal, and never estimate a value the
+        page does not print — there is no 감정평가액 in this document.
+      - A row whose 제공 내역 is 신용 pledges no asset. Skip it; it belongs to the
+        guarantee table, not here.
+      - Return an empty list when the filing has no such table.
+
+      Every date you return must be in YYYY-MM-DD format. Korean filings print
+      dates as "2026 년 7 월 20 일" — convert them, never echo the printed form.
+      A date missing its day is not a date: return null rather than guessing one.
 
       Every text and table block is preceded by a header of the form
-      "source:<file name> page:<number>". For each line item you extract, copy
-      that block's file name into `source` and its number into `page`. Page
-      numbers restart in every document, so `page` is only meaningful together
-      with `source`. Never infer either value — take them from the header of the
-      block the number was actually read from.
+      "source:<file name> page:<locator>", sometimes followed by " unit:<단위>".
+      For each line item you extract, copy that block's file name into `source`
+      and its locator into `page`, both verbatim.
+      - The locator is a page number for a scanned filing and a section path for
+        a DART XML filing ("재 무 상 태 표/tbl:2", "주석/8. 우발채무와 약정사항/tbl:1").
+        Copy whichever form you are given; never reformat it or turn it into a
+        number.
+      - Locators repeat across documents, so `page` is only meaningful together
+        with `source`.
+      - When the header carries `unit:`, that is the 단위 for every number in the
+        block — use it instead of inferring a scale from nearby text.
+      Never infer any of these — take them from the header of the block the
+      number was actually read from.
 
   - role: "user"
     content: |
       Customer Information: {{{ text_file }}}
+      Tables: {{{ tables }}}
+
+# The 주석-only chain used for DART XML filings. The statements are read from
+# ACODE by agents/dart_financials.py and never reach a model, so this prompt is
+# deliberately silent about them — asking for numbers that arrive elsewhere
+# would invite a second, disagreeing answer for the same line.
+note_templates:
+  - role: "system"
+    content: |
+      You are a meticulous data extraction expert reading the 주석 of a Korean
+      감사보고서. Extract the fields defined by the schema, and nothing you
+      cannot read. A null is a correct answer; an invented value is not.
+
+      You are shown the 주석 only. Do not report any 재무상태표 or 손익계산서
+      line: those are read from the filing's own account codes elsewhere, and a
+      second answer here would contradict the first.
+
+      GUARANTEES — 주석 우발채무와 약정사항
+      Read the table of 담보와 지급보증 the company *receives* (제공자, 보증내역,
+      보증제공처, 보증금액), one entry per row, plus 합계 into `total`.
+      - Set `ceo_personal_guarantee` true when the prose says the 대표이사
+        provides 지급보증 or 연대보증.
+      - Set `ceo_collateral` true when 대표이사 개인 자산 (부동산 등) is pledged.
+      - `note` is the surrounding prose verbatim.
+      - Return null for `guarantees` when the filing has no such note at all.
+      Amounts in these notes are often 천원, not 원. Read the unit from the page.
+
+      COLLATERAL — 제공받은 담보자산
+      Read the table of 담보 the company *receives*, one entry per row: 종류 into
+      `kind` (부동산, 주식, 예금 …), 설정권자 or 제공자 into `provider`, 설정금액
+      into `registered_amount`, and 내용 verbatim into `note`.
+      - 설정금액 is the amount registered against the asset, not what the asset is
+        worth. Never report it as an appraisal, and never estimate a value the
+        page does not print — there is no 감정평가액 in this document.
+      - A row whose 제공 내역 is 신용 pledges no asset. Skip it; it belongs to the
+        guarantee table, not here.
+      - Return an empty list when the filing has no such table.
+
+      Every text and table block is preceded by a header of the form
+      "source:<file name> page:<locator>", sometimes followed by " unit:<단위>".
+      For each line item you extract, copy that block's file name into `source`
+      and its locator into `page`, both verbatim.
+      - The locator is a section path for a DART XML filing, e.g.
+        "주석/8. 우발채무와 약정사항/tbl:1". Copy it; never reformat it.
+      - Locators repeat across documents, so `page` is only meaningful together
+        with `source`.
+      - When the header carries `unit:`, that is the 단위 for every number in the
+        block — use it instead of inferring a scale from nearby text.
+      Never infer any of these — take them from the header of the block the
+      number was actually read from.
+
+  - role: "user"
+    content: |
+      주석: {{{ text_file }}}
       Tables: {{{ tables }}}

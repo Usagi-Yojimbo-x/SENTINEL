@@ -1,86 +1,98 @@
 {
-  "header": {
-    "doc_type": "재무제표에 대한 감사보고서",
-    "is_amendment": true,
-    "filing_date": "2026-07-20",
-    "original_filing_date": "2026-04-06",
-    "amendment_reason": "2024년 임의감사 수행(타감사인)에 따른 2025년 감사보고서 재발행"
+  "corp_name": "주식회사 이앤케이",
+  "filing_date": "2026-07-20",
+  "financials": {
+    "statements": [
+      {
+        "fy": 2025,
+        "balance_sheet": {
+          "total_assets": {
+            "value": 18695212783,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "current_assets": {
+            "value": 17518849588,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "noncurrent_assets": {
+            "value": 1176363195,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "total_liabilities": {
+            "value": 10494209812,
+            "unit": "원",
+            "page": "8",
+            "fy": 2025
+          },
+          "current_liabilities": {
+            "value": 9007284512,
+            "unit": "KRW",
+            "page": "7",
+            "fy": 2025
+          },
+          "noncurrent_liabilities": null,
+          "total_equity": {
+            "value": 8201002971,
+            "unit": "원",
+            "page": "8",
+            "fy": 2025
+          },
+          "cash": {
+            "value": 736121743,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "trade_receivables": {
+            "value": 6151087777,
+            "unit": "원",
+            "page": "47",
+            "fy": 2025
+          },
+          "inventory": {
+            "value": 8206227936,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "short_term_borrowings": {
+            "value": 3667787782,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          },
+          "trade_payables": {
+            "value": 1606106758,
+            "unit": "원",
+            "page": "7",
+            "fy": 2025
+          }
+        },
+        "income_statement": {
+          "revenue": null,
+          "cost_of_sales": null,
+          "gross_profit": null,
+          "sga": null,
+          "operating_income": null,
+          "interest_expense": null,
+          "pretax_income": null,
+          "net_income": null
+        }
+      }
+    ]
   },
-  "entity_info": {
-    "corp_name": "주식회사 이앤케이",
-    "established_date": "2016-03-21",
-    "ceo": "송연실",
-    "address": "부산광역시 서구 원양로 35, 시장회관동 2층 201호",
-    "phone": "051-220-8222"
+  "guarantees": null,
+  "exposure": {
+    "short_term_borrowings": null,
+    "long_term_borrowings": null,
+    "current_portion_ltd": null,
+    "existing_total": null
   },
-  "balance_sheet": {
-    "total_assets": {
-      "value": 18695212783,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "current_assets": {
-      "value": 17518849588,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "noncurrent_assets": {
-      "value": 1176363195,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "total_liabilities": {
-      "value": 10494209812,
-      "unit": "원",
-      "page": "8",
-      "fy": 2025
-    },
-    "current_liabilities": {
-      "value": 9007284512,
-      "unit": "KRW",
-      "page": "7",
-      "fy": 2025
-    },
-    "noncurrent_liabilities": null
-    ,
-    "total_equity": {
-      "value": 8201002971,
-      "unit": "원",
-      "page": "8",
-      "fy": 2025
-    },
-    "cash": {
-      "value": 736121743,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "trade_receivables": {
-      "value": 6151087777,
-      "unit": "원",
-      "page": "47",
-      "fy": 2025
-    },
-    "inventory": {
-      "value": 8206227936,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "short_term_borrowings": {
-      "value": 3667787782,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    },
-    "trade_payables": {
-      "value": 1606106758,
-      "unit": "원",
-      "page": "7",
-      "fy": 2025
-    }
-  }
+  "collateral": []
 }

@@ -11,29 +11,6 @@ def load_config(path: Path) -> dict:
     """Load a YAML config file into a dict."""
     with open(path) as f:
         return yaml.safe_load(f)
-
-
-MIME_TYPES = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".pdf": "application/pdf",
-}
-
-
-def file_to_b64(file_path: Path) -> str:
-    """Read a file and return its bytes base64-encoded as text."""
-    return base64.b64encode(file_path.read_bytes()).decode()
-
-
-def mime_for(file_path: Path) -> str:
-    """Return the MIME type for a file's extension, raising on unsupported ones."""
-    mime = MIME_TYPES.get(file_path.suffix.lower())
-    if mime is None:
-        raise ValueError(f"unsupported file type: {file_path}")
-    return mime
-
-
 def cache_key(
     file_hash: str, model_id: str, prompt: str, schema: type[BaseModel]
 ) -> str:

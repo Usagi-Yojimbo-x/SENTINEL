@@ -1,89 +1,367 @@
 {
-  "header": {
-    "doc_type": "감사보고서",
-    "is_amendment": true,
-    "filing_date": "2026-07-20",
-    "original_filing_date": "2026-04-06",
-    "amendment_reason": "2024년 임의감사 수행(타감사인)에 따른 2025년 감사보고서 재발행"
+  "corp_name": "주식회사 이앤케이",
+  "filing_date": "2026-07-20",
+  "financials": {
+    "statements": [
+      {
+        "fy": 2025,
+        "balance_sheet": {
+          "total_assets": {
+            "value": 18695212783,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "current_assets": {
+            "value": 17518849588,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "noncurrent_assets": {
+            "value": 1176363195,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "total_liabilities": {
+            "value": 10494209812,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2025
+          },
+          "current_liabilities": {
+            "value": 9007284512,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "noncurrent_liabilities": {
+            "value": 1486925300,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2025
+          },
+          "total_equity": {
+            "value": 8201002971,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2025
+          },
+          "cash": {
+            "value": 736121743,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "trade_receivables": {
+            "value": 6151087777,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "inventory": {
+            "value": 8206227936,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "short_term_borrowings": {
+            "value": 3667787782,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          },
+          "trade_payables": {
+            "value": 1606106758,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2025
+          }
+        },
+        "income_statement": {
+          "revenue": {
+            "value": 53053660990,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2025
+          },
+          "cost_of_sales": {
+            "value": 42449287303,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2025
+          },
+          "gross_profit": {
+            "value": 10604373687,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2025
+          },
+          "sga": {
+            "value": 6953375769,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2025
+          },
+          "operating_income": {
+            "value": 3650997918,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2025
+          },
+          "interest_expense": {
+            "value": 78069746,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2025
+          },
+          "pretax_income": {
+            "value": 3317658150,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2025
+          },
+          "net_income": {
+            "value": 2620658150,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2025
+          }
+        }
+      },
+      {
+        "fy": 2024,
+        "balance_sheet": {
+          "total_assets": {
+            "value": 11812269606,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "current_assets": {
+            "value": 10751474526,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "noncurrent_assets": {
+            "value": 1060795080,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "total_liabilities": {
+            "value": 5631924785,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2024
+          },
+          "current_liabilities": {
+            "value": 4414220322,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "noncurrent_liabilities": {
+            "value": 1217704463,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2024
+          },
+          "total_equity": {
+            "value": 6180344821,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "9",
+            "fy": 2024
+          },
+          "cash": {
+            "value": 4900821430,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "trade_receivables": {
+            "value": 2142969230,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "inventory": {
+            "value": 1142442139,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "short_term_borrowings": {
+            "value": 2369000000,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          },
+          "trade_payables": {
+            "value": 489964680,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "8",
+            "fy": 2024
+          }
+        },
+        "income_statement": {
+          "revenue": {
+            "value": 56947175854,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2024
+          },
+          "cost_of_sales": {
+            "value": 42361762061,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2024
+          },
+          "gross_profit": {
+            "value": 14585413793,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2024
+          },
+          "sga": {
+            "value": 10610252535,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2024
+          },
+          "operating_income": {
+            "value": 3975161258,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "10",
+            "fy": 2024
+          },
+          "interest_expense": {
+            "value": 66049651,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2024
+          },
+          "pretax_income": {
+            "value": 3868280719,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2024
+          },
+          "net_income": {
+            "value": 3074850955,
+            "unit": "원",
+            "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+            "page": "11",
+            "fy": 2024
+          }
+        }
+      }
+    ]
   },
-  "entity_info": {
-    "corp_name": "주식회사 이앤케이",
-    "established_date": "2016-03-21",
-    "ceo": "송연실",
-    "address": "부산광역시 서구 원양로 35, 시장회관동 2층 201호",
-    "phone": "051-220-8222"
+  "guarantees": {
+    "guarantees": [
+      {
+        "provider": "서울보증보험",
+        "kind": "공탁보증",
+        "beneficiary": null,
+        "amount": {
+          "value": 7000,
+          "unit": "천원",
+          "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+          "page": "26",
+          "fy": 2025
+        }
+      },
+      {
+        "provider": "서울보증보험",
+        "kind": "물품대금보증",
+        "beneficiary": "(주)부산수산물공판장",
+        "amount": {
+          "value": 300000,
+          "unit": "천원",
+          "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+          "page": "26",
+          "fy": 2025
+        }
+      },
+      {
+        "provider": "신용보증기금",
+        "kind": "대출보증",
+        "beneficiary": "수협은행",
+        "amount": {
+          "value": 900000,
+          "unit": "천원",
+          "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+          "page": "26",
+          "fy": 2025
+        }
+      },
+      {
+        "provider": "농림수산업자 신용보증기금",
+        "kind": "대출보증",
+        "beneficiary": "수협은행",
+        "amount": {
+          "value": 1000000,
+          "unit": "천원",
+          "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+          "page": "26",
+          "fy": 2025
+        }
+      }
+    ],
+    "total": {
+      "value": 2207000,
+      "unit": "천원",
+      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
+      "page": "26",
+      "fy": 2025
+    },
+    "ceo_personal_guarantee": true,
+    "ceo_collateral": true,
+    "note": "상기 이외 수협은행의 대출보증에 대해 회사의 대표이사 개인 부동산이 담보로 제공되고 있으며, 대표이사가 지급보증을 제공하고 있습니다. 또한 서울보증보험의 보증에 대해 대표이사가 연대보증을 제공하고 있습니다."
   },
-  "balance_sheet": {
-    "total_assets": {
-      "value": 18695212783,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "current_assets": {
-      "value": 17518849588,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "noncurrent_assets": {
-      "value": 1176363195,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "total_liabilities": {
-      "value": 10494209812,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "9",
-      "fy": 2025
-    },
-    "current_liabilities": {
-      "value": 9007284512,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "noncurrent_liabilities": {
-      "value": 1486925300,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "9",
-      "fy": 2025
-    },
-    "total_equity": {
-      "value": 8201002971,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "9",
-      "fy": 2025
-    },
-    "cash": {
-      "value": 736121743,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "trade_receivables": {
-      "value": 6151087777,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
-    "inventory": {
-      "value": 8206227936,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    },
+  "exposure": {
     "short_term_borrowings": {
       "value": 3667787782,
       "unit": "원",
@@ -91,12 +369,9 @@
       "page": "8",
       "fy": 2025
     },
-    "trade_payables": {
-      "value": 1606106758,
-      "unit": "원",
-      "source": "[이앤케이][정정]감사보고서(2026.07.20).pdf",
-      "page": "8",
-      "fy": 2025
-    }
-  }
+    "long_term_borrowings": null,
+    "current_portion_ltd": null,
+    "existing_total": null
+  },
+  "collateral": []
 }

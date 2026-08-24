@@ -1,0 +1,496 @@
+# SENTINEL — Project Specification
+
+As-built. This describes the system as it exists in this repository today —
+its contracts, its module boundaries, and the rules it holds itself to.
+It is not a roadmap: gaps are listed in §13 without being designed.
+For chronological status, dated hand-checks, and cost notes, see the
+(gitignored, local) `WORKLOG.md`.
+
+## 1. Purpose and scope
+
+SENTINEL ingests a Korean SME's credit-application documents and produces the
+structured input a credit decision is made from. The pipeline has two stages:
+
+1. **Processing** — a filled form plus the company's DART filing → a
+   `CreditCase`. The form supplies what no document answers; the filing supplies
+   what it prints.
+2. **Credit Eval** — `CreditCase` → derived variables. The rating comes from the
+   bank's own CRS, which the form stands in for; no decision is made (§13).
+
+**Standing constraint: no API credit.** Every paid call is cached to disk and
+re-read offline. Nothing here re-spends to re-inspect a result already paid
+for.
+
+## 2. Module map and dependency direction
+
+| module | role | costs money |
+|---|---|---|
+| `ui/form.py` | the input form — writes `case_input.json` | no |
+| `agents/inventory.py` | walk a case folder, hash and classify each file; read the form | no |
+| `agents/dart.py` | DART OpenAPI client — corp code, 기업개황, 공시검색, 원본파일 | no |
+| `agents/dart_xml.py` | DART filing XML → prompt blocks | no |
+| `agents/dart_financials.py` | DART filing XML → 재무제표, read from ACODE | no |
+| `agents/utils.py` | pdfplumber extraction, markdown rendering, cache keys | no |
+| `agents/schema.py` | the three data contracts — `Extracted`, `CreditCase`, `Derived`, plus `Rating` | no |
+| `agents/processing_agent.py` | form + filing → `CreditCase`; reads 주석 with a model | **yes** |
+| `agents/ratios.py` | arithmetic over normalized line items; L2 variables | no |
+| `agents/credit_eval_agent.py` | `evaluate(CreditCase) -> Derived` | no |
+| `agents/orchestrator.py` | the only module that knows every stage | yes, via processing |
+| `eval/score.py` | unit normalization + balance-sheet invariants | no |
+| `tests/test_utils.py` | the pure markdown-rendering functions | no |
+| `agents/retrieval.py` | policy-corpus index (parked; overlay rules, not the grade) | yes, once |
+
+The layout enforces one rule: **processing does not import credit eval, and
+credit eval does not import processing.** `orchestrator.py` is the only module
+that knows both stages exist. As `agents/credit_eval_agent.py` puts it, reaching
+for `process` from the eval side "would pull the whole extraction stack —
+LangChain, pdfplumber, the DART client — into a module that only divides
+numbers." Importing the module that computes a ratio must not load any of
+that. §9 shows this is checked, not just asserted.
+
+## 3. Data flow
+
+```
+ui/form.py  →  CaseN/case_input.json ──────────────┐
+                                                   │
+corp_name → DART ─┬─ 기업개황 ────────── corp.*     │
+                  └─ 감사보고서 ─┬─ ACODE 재무제표  │   (free)
+                                └─ 주석 → model    │   (paid)
+                                                   │
+                                              process()
+                                                   │
+                                            CreditCase (L1)
+                                            │
+                                       evaluate            form.rating
+                                            │                   │
+                                      Derived (L2)         Rating (L3)
+```
+
+One name on the form is the key to everything DART supplies: 사업자등록번호,
+업종코드, 설립일, 대표자, 주소, and the filing itself. The filing then has two
+paths, chosen by representation — a DART XML has its numbers read from its own
+account codes and only its 주석 sent to a model (§6); a PDF has no such structure
+and goes to a model whole. Everything downstream of `Extracted` is identical
+either way.
+
+`merge_statements` (`agents/case.py:76`) applies filings **oldest first**, so a
+정정 (amendment) or a later report's restated 전기 supersedes the same fiscal
+year rather than being dropped — the last write for a given `fy` wins.
+
+## 4. Data contracts
+
+`agents/schema.py` layers five models across four levels:
+
+- **`CaseInput`** — L0, the form. One `case_input.json` per case folder, holding
+  everything no document answers. Each field carries its own format explanation
+  and variable code on `Field(...)`, which is what `ui/form.py` renders — so the
+  help a person reads and the contract the pipeline validates are one object.
+
+- **`Extracted`** — exactly what one 감사보고서 states, and nothing else.
+  `FilingNotes` is its 주석 half, the part a model still reads (§6).
+- **`CreditCase`** — the credit-eval stage's input contract (L1). Every field is
+  either populated or explicitly `None`/`[]` meaning "no source document exists
+  for this case," never "skipped."
+- **`Derived`** — L2, computed from a `CreditCase`. Nothing in it was collected.
+- **`Rating`** — L3, fetched from the CRS. Nothing in it was computed.
+
+Each level is fenced off in `schema.py` by a banner comment, because the
+distinction is the point: what a filing said, what arithmetic concluded, and
+what another model decided are three different kinds of claim.
+
+### The 19 intake variables — V-01 to V-19
+
+The manuscript reserves V-01–V-19 for the intake source map without enumerating
+them. Assigned here in the order of its own D.2.1 variable list, so the numbering
+is auditable rather than folklore. **Ten of the nineteen come from the form** —
+those are the ones whose real source is a system this project cannot reach.
+
+Five origins: `form` (typed into `ui/form.py`) · `parsed` (read from a filing's
+own markup, no model call) · `extracted` (read off a document by a model) ·
+`DART` (fetched from the OpenAPI, free) · `computed` (arithmetic over others).
+
+| code | field | origin | source |
+|---|---|---|---|
+| V-01 | `corp.reg_number` | DART | `company.json` 기업개황, keyed off `corp_name` |
+| V-02 | `corp.industry_code` | DART | same |
+| V-03 | `corp.years_in_business` | computed | `est_dt` → `years_between(established_date, as_of)` |
+| V-04 | `fin.statements[3y]` | parsed \| extracted | ACODE for an XML filing, a model for a PDF (§6) |
+| V-05 | `fin.vat_revenue[3y]` | **form** | 부가가치세과세표준증명원 |
+| V-06 | `tax.*` | **form** | 납세증명서 (국세) + 지방세납세증명서 |
+| V-07 | `collateral[]` rows | extracted | 주석 제공받은 담보자산 (설정금액) |
+| V-08 | `collateral[i].appraised_value` | **form** | 감정평가서 |
+| V-09 | `guarantee` | extracted | 주석 우발채무와 약정사항 |
+| V-10 | `exposure` borrowings | parsed | 재무상태표, ACODE |
+| V-11 | `exposure.existing_total` | computed | `total_exposure`, summed across the borrowing lines |
+| V-12 | `exposure.group_total` | **form** | the bank's exposure system |
+| V-13 | `cb.corp_grade` | **form** | KED / NICE |
+| V-14 | `cb.corp_delinquency` | **form** | same |
+| V-15 | `cb.ceo_grade` | **form** | same |
+| V-16 | `cb.ceo_delinquency` | **form** | same |
+| V-17 | `application.amount` | **form** | the applicant |
+| V-18 | `application.purpose` | **form** | the applicant |
+| V-19 | `application.tenor_months` | **form** | the applicant |
+
+`corp_name` is not itself a variable — it is the DART key that seeds V-01–V-03
+and locates the filing behind V-04, V-07, V-09, and V-10. `as_of` is an
+evaluation parameter, not a variable. V-20 (a completeness checklist) is not
+built; see §13.
+
+### Derived (L2) variables
+
+Formulas and null conditions, from `agents/ratios.py`:
+
+| id | field | formula | returns null when |
+|---|---|---|---|
+| V-21 | `fin.debt_ratio` | 부채총계 / 자본총계 × 100, latest FY | 자본잠식 (equity ≤ 0), or an operand missing |
+| V-22 | `fin.interest_coverage` | 영업이익 / 이자비용, latest FY | 이자비용 ≤ 0, or an operand missing |
+| V-23 | `fin.revenue_trend` | 매출 CAGR over `len(fy)−1` intervals | fewer than 2 fiscal years, or 매출 ≤ 0 in the base year |
+| V-24 | `fin.vat_gap` | \|매출액 − 과세표준\| / 과세표준 × 100, **per fiscal year** | that year lacks either figure, its 과세표준 is ≤ 0, or a 과세기간's 단위 does not scale |
+
+Every null carries a `reason`. `fy` records exactly which fiscal years were
+used — a two-year "CAGR" is really a one-year growth rate, and `fy` is the
+only thing that lets a reader tell the two apart.
+
+V-24 is a `DerivedSeries` rather than a `DerivedValue`: it produces one figure
+per fiscal year, and a year it could not evaluate appears in `skipped` with the
+cause. A gap computed for one year out of three is not the same answer as one
+computed for all three, and without `skipped` a reader cannot tell which they
+are holding. The gap is also unsigned by construction, so it cannot say which
+of the two figures is larger — under-declared revenue and an ordinary 면세 mix
+produce the same number.
+
+### The rating (L3)
+
+| id | field | origin | source |
+|---|---|---|---|
+| V-25 | `rating.grade` / `.pd` / `.contributing_factors` | **form** | the bank's CRS, entered as it returned them |
+
+L3 is neither read from a document nor computed from L2 — it is another model's
+output, which is why `Rating` sits in its own fence in `agents/schema.py` rather
+than on `Derived`, whose contract is that nothing in it was collected. It also
+stays off `CreditCase`: `process` returns the two side by side, because the L1
+input contract must not carry a judgement made elsewhere.
+
+The CRS is the bank's internal obligor model, reached by an internal call inside
+a segregated network. It is invoked and never reimplemented: its output is
+consumed as given, not re-weighted and not overridden. **The grade is therefore
+not derivable from the L2 variables** — mapping 부채비율 onto a grade here would
+rebuild a model whose governance sits with the bank's credit risk function. The
+form carries the response; nothing in this repo derives a grade.
+
+## 5. Sourcing rules
+
+Five rules that were settled deliberately, each a constraint on future work
+rather than a passing note:
+
+- **Financial figures come out of the document, not an API.** DART's 재무정보
+  endpoints (`fnlttSinglAcnt` and friends) cover 상장법인 정기보고서 only.
+  Both companies in this project are 비상장 외부감사 대상, for which those
+  endpoints return `013 조회된 데이타가 없습니다` (`agents/dart.py:9-11`).
+- **사업자등록번호 comes from DART, not from a 사업자등록증.** `process`
+  resolves the company the form names and takes the BRN from 기업개황. A
+  사업자등록증 scan sitting in the same case folder can name a different company
+  than the filing — that has been observed in this project's own data — so no
+  scan is read at all any more (§13).
+- **부가세 신고매출 is not in a 감사보고서.** The only 부가가치세 line item
+  there is 부가가치세대급금, a balance-sheet asset, not declared revenue.
+  Declared revenue needs a 부가가치세과세표준증명원, a separate document. The
+  form field for it is not audited 매출액 retyped: 과세표준 excludes 면세
+  supplies and picks up taxable non-revenue supplies such as 고정자산 매각, so a
+  figure matching 매출액 exactly would be the unrealistic one and V-24 would read
+  zero for the wrong reason.
+- **설정금액 ≠ 감정평가액.** No filing prints an appraisal.
+  `registered_amount` is the encumbrance registered against the collateral
+  asset; `appraised_value` is mocked pending a real 감정평가서.
+- **An existing bank model is invoked, never reimplemented.** The CRS owns the
+  grade and the PD. They are entered on the form as the model returned them —
+  nothing in this repo computes a grade from the ratios, because that would
+  rebuild a model whose governance sits with the bank's credit risk function.
+- **A typed number says it was typed.** Every `LineItem` the form supplies
+  carries `source: form:case_input.json`. Provenance is the whole reason
+  `LineItem` has four fields beyond its value, and a hand-entered figure must
+  never be able to name a filing as its origin.
+
+## 6. Documents and representations
+
+`inventory.KIND` accepts `pdf`, `image`, `xml`. `DOC_TYPE` is one of
+`audit_report`, `business_registration`, `vat_revenue`, `unknown`, classified
+from page-1 text (PDF), `<DOCUMENT-NAME>`/`<TITLE>` (XML), or the filename
+(image). Only `audit_report` is read: the form supplies what the other two used
+to be extracted for, so no scan reaches a model any more.
+
+**DART XML is preferred over the PDF the web viewer offers.** As
+`agents/dart_xml.py` states, the XML keeps three things the PDF throws away:
+`<THEAD>` column headers (so 당기/전기 are labelled instead of inferred from
+column position), `AUNIT` on the 단위 cell (so scale is read, not guessed), and
+whole tables (so nothing splits at a page break and no data row gets
+mis-promoted into a header slot).
+
+**And more than preferred: for an XML filing the statements are not sent to a
+model at all.** DART tags every financial-statement row with `ACODE`, its own
+account key, and the codes are stable — 자산총계 is `11500000010000` in the
+FY2023, FY2024, and FY2025 filings alike. `agents/dart_financials.py` looks the
+fields up rather than reading their labels, which removes both the cost and the
+failure mode of asking a model to recognise a Korean account name.
+
+Four things that module refuses to infer:
+
+- **Which column is 당기** comes from the expanded `<THEAD>`, never from column
+  position. A `COLSPAN` of 2 over "제 33 (당) 기" means the label spans two
+  columns; reading position instead files 전기's numbers under 당기's year.
+- **A label match is scoped to one statement table.** 매입채무 is a 재무상태표
+  line *and* appears in the 현금흐름표 as 매입채무의증가(감소); a document-wide
+  scan reads that cash-flow movement as a balance.
+- **A number in parentheses is negative** — see §8.
+- **`filing_date` comes from the 접수번호 in the filename, not `<SUMMARY>`.**
+  The FY2023 filing carries `20240701` in SUMMARY but was received `20240715`,
+  and `merge_statements` orders filings by this date, so a wrong one lets an
+  original supersede its own 정정.
+
+What is left for a model is 주석 — the only paid call in the pipeline. Those
+tables carry the sentinel ACODE `99999999999999`: 담보, 우발채무, and 지급보증 are
+prose, and `ceo_personal_guarantee` is true because of a *sentence*
+("대표이사로부터 … 연대보증을 제공받고 있습니다") with no cell to read. So
+`processing_agent.extract_filing_xml` reads the numbers for free and sends only
+the 주석 blocks to the `note_templates` chain, filling `FilingNotes`. The prompt
+drops to roughly two-thirds its former size and no longer contains a number any
+ratio divides.
+
+A PDF has none of this structure and still goes to a model whole, through the
+`templates` chain. That is now a fallback rather than the primary path —
+filings normally arrive from DART as XML — but a filing that exists only as a
+scan is a real case, and Case1's 이앤케이 report is one today.
+`processing_agent.extract_blocks` and `extract_filing` dispatch on `record.kind`;
+everything downstream of `Extracted` is representation-blind.
+
+## 7. Provenance and units
+
+Every number is a `LineItem` carrying `value, unit, source, page, fy`. Prompt
+blocks are headed `source:<file> page:<locator>`, optionally followed by
+` unit:<단위>`; the system prompt instructs the model to copy both fields
+verbatim from the block header rather than infer them
+(`agents/agents_config.yml`). `page` is a printed page number for a scanned PDF
+and a section path for a DART XML filing (e.g. `재 무 상 태 표/tbl:2`,
+`주석/8. 우발채무와 약정사항/tbl:1`) — it is only meaningful together with
+`source`, since locators repeat across documents.
+
+A value read from ACODE carries the same locator shape as one a model would
+have reported for the same table, so provenance does not change with the path
+that produced it. A typed figure is marked instead of disguised: `_from_form` in
+`agents/processing_agent.py` sets `source` to `form:case_input.json` and `page`
+to `-`, so a number a person entered can never be mistaken for one read off a
+filing.
+
+All cross-year and cross-line arithmetic goes through `eval.score.normalize`
+rather than reading `LineItem.value` directly, because units vary per line
+(원, 천원, 백만원), and V-23 and V-24 span fiscal years by definition.
+
+## 8. Correctness rules the code enforces
+
+- **Abstain, never guess.** "A null is a correct answer; an invented value is
+  not" — in both extraction chains (`agents/agents_config.yml`).
+- **A number in parentheses is negative.** Dropping the sign breaks the
+  accounting identity 자산 = 부채 + 자본.
+- **A non-positive denominator makes a ratio unevaluable, not extreme**
+  (`agents/ratios.py:52-59`) — a 자본잠식 company divided by negative equity
+  would otherwise report a large *negative* 부채비율, which sorts as less
+  leveraged than a healthy company under any threshold.
+- **An incomplete form is rejected before anything is spent.**
+  `inventory.load_case_input` validates against `CaseInput` at the point of
+  reading, so a bad grade, an out-of-range 개인신용평점, or a `pd` above 1 fails
+  before a single DART call or model call is made on its behalf. The form
+  refuses the same values at entry, so a person sees the error while still
+  looking at the field.
+- **An unrecognised unit abstains a total rather than silently understating
+  it** — in `case.total_exposure`, and in V-24, where one unscalable 과세기간
+  abstains its whole fiscal year rather than being dropped from the sum. A
+  dropped period would understate the denominator and inflate the gap, turning
+  a unit problem into a fabricated finding.
+- **`vat_periods` slices by fiscal year, not by row.** A real 과세표준증명원
+  files 제1기 and 제2기 separately, so keeping the first N rows would cut a
+  year in half and halve its 과세표준 — a silently wrong V-24 denominator
+  rather than an obviously missing one.
+- **`resolve_corp` refuses to pick between multiple name matches.** A wrong
+  `corp_code` would silently attach another company's registration number to
+  the case.
+
+## 9. Validation
+
+`eval/score.py` runs three balance-sheet identities per fiscal year
+(`assets_balance`, `assets_split`, `liabilities_split`) with a
+`pass`/`fail`/`skip` result each, where `skip` means the identity was
+unevaluable (an operand missing), not false. `tests/test_utils.py` covers the
+pure markdown-rendering functions.
+
+A third check now sits in the type system: **the form cannot express an invalid
+case.** `corp_grade: "AAA+"`, `ceo_grade: 1200`, `pd: 1.4`, `grade: "16"`, a
+negative 신청금액, a 0-month tenor, and an unlisted 자금용도 are each rejected by
+`CaseInput` — as a `literal_error` or a bounds error — rather than coerced.
+
+Current baseline: **1 failed, 7 passed, 2 skipped, 2 xfailed** — the failure is
+the known `table_to_md` continuation-table bug (a table spanning a PDF page
+break loses a data row), which does not affect DART XML filings since
+`dart_xml.table_md` reads the real `<THEAD>` instead.
+
+The ACODE path in §6 is checkable two ways, both free and both currently
+clean:
+
+- **The identities hold.** All three invariants pass in every fiscal year of
+  all three 에이유씨 filings — 18 of 18, with the company in 자본잠식
+  throughout, which is the case a dropped parenthesis would break first.
+- **Two filings agree on the years they share.** Consecutive 감사보고서 overlap
+  by a fiscal year, and the overlapping figures match exactly across
+  independently parsed documents — FY2024 자산총계 is `189,664,875,990` in both
+  the FY2024 and FY2025 filings. Two separate parses landing on one number is
+  the strongest check available without a hand count.
+
+The module-boundary claim in §2 is independently checkable: importing
+`agents.credit_eval_agent` must pull in neither `agents.processing_agent`,
+`agents.dart`, pdfplumber, nor LangChain. It prints `leaked: none`.
+
+## 10. Cost model and caching
+
+The only paid calls are LLM extraction (`agents/processing_agent.py`) and the
+one-time policy-corpus embedding (`agents/retrieval.py`). Two chains bill:
+
+| chain | schema | fires on |
+|---|---|---|
+| `note_templates` | `FilingNotes` | a DART XML filing — its 주석 only |
+| `templates` | `Extracted` | a PDF 감사보고서 — the whole filing, the fallback path |
+
+Everything else is free: the form, DART, and an XML filing's statements read from
+ACODE (§6). The vision chain is gone — it used to bill for every 사업자등록증 and
+nothing ever read the result.
+
+Cache key = sha256
+of (file hash · model id · prompt text · schema JSON)
+(`agents/utils.py`) — editing a prompt or a schema field invalidates the
+relevant cache entries on its own, with no hand-maintained version number to
+remember to bump. The two chains cannot collide: a different prompt and a
+different schema produce a different key, so a `FilingNotes` entry can never be
+served for an `Extracted` request or the reverse. `cache/llm/raw/` is written **before** the response is
+validated against its schema, so a schema mismatch never costs the paid
+response that produced it — it stays re-parseable offline once the schema is
+fixed.
+
+DART itself is free. Only `CORPCODE.xml` (3.6 MB, every company in Korea) is
+cached to disk, because every other DART call keys on the 8-digit corp code it
+provides. `REQUEST_DELAY = 1.0` throttles batch filing downloads — DART is a
+public service on someone else's budget.
+
+## 11. Configuration and conventions
+
+`agents/agents_config.yml` holds `model`, `templates` (the whole-filing chain,
+for PDFs), and `note_templates` (the 주석-only chain, for XML filings).
+`note_templates` is deliberately silent about the statements — asking for numbers
+that arrive from ACODE would invite a second, disagreeing answer for the same
+line. `vision_model` and `prompts` are gone with the scan path.
+
+**A case folder holds one form.** `case_input.json` is the whole of what a person
+enters, validated by `CaseInput` on the way in. Field help text and variable
+codes live on the model's `Field(...)` rather than in the form code, so
+`ui/form.py` renders from the same object the pipeline validates against and the
+two cannot drift.
+
+`.env` supplies `DART_API_KEY` plus the model-provider keys. Only key *names*
+belong in any documentation or displayed output — never a value.
+
+Every module resolves its paths from `Path(__file__)`, so nothing depends on
+the working directory the process happens to be launched from.
+`FileRecord.path` is stored relative to `REPO_ROOT` and rejoined before
+reading. Filenames are NFC-normalized on the way in, since the filesystem may
+store NFD.
+
+**A case folder names its own company.** `case_input.json` carries a
+`corp_name` key alongside the loan request, read by `inventory.case_corp_name`
+and resolved by `dart.case_dir_for`, so `fetch_filings` downloads a filing into
+the folder `walk_inventory` will find it in rather than a side cache. The key is
+read as a raw JSON key rather than through `CaseInput`, deliberately: routing a
+download must work against a half-filled form, or a filing could not be fetched
+until every unrelated field had already been entered. Two folders claiming one
+company raises, for the same reason `resolve_corp` refuses to pick between name
+matches.
+
+The form is stored per case folder rather than keyed by 사업자등록번호, because
+the BRN does not exist until DART resolves `corp_name`. A form cannot key its own
+output on a value that only appears after the lookup the form triggers.
+
+## 12. Running it
+
+`agents/` uses relative imports, so `-m` is required — a plain file path would
+put `agents/` on `sys.path` instead of the repo root.
+
+```
+uv run streamlit run ui/form.py         # fill in a case (free)
+uv run python -m agents.processing_agent # form + filing -> CreditCase (cached; costs money on a miss)
+uv run python -m agents.inventory       # walk + classify a case (free)
+uv run python -m agents.dart            # DART lookup: profile + filing list (free)
+uv run python -m agents.dart_xml        # parse a filing XML into prompt blocks (free)
+uv run python -m agents.dart_financials # 재무제표 from ACODE, no model call (free)
+uv run python -m eval.score             # invariants over saved runs (free)
+uv run python -m agents.ratios          # ratios over saved runs (free)
+uv run python -m agents.orchestrator    # full pipeline: case + L2 vars + L3 rating (costs money)
+uv run python -m agents.retrieval       # build/query the policy index (costs money once)
+```
+
+## 13. Limits — what is not built
+
+- **No decision.** The rating exists (§4, L3) but nothing consumes it: there is
+  no approve/decline, no limit, no pricing. `evaluate` still produces variables
+  only, and the grade is fetched beside it rather than computed from it.
+- **The CRS is the one input that cannot be bought.** KED and NICE are
+  commercial APIs; the CRS is internal to a bank, on a segregated network. Its
+  response is typed onto the form as returned.
+- **The policy corpus has no role in the grade.** Retrieval over
+  `policy/` supplies overlay rules and clause citations for a rationale, not
+  the rating — that question is settled, and `agents/retrieval.py` stays parked
+  on its own terms.
+- **Bureau, 납세, 감정평가액, 계열 여신, 과세표준, and the CRS rating are all
+  typed in.** They are not fetched from anywhere, and nothing validates them
+  against reality — a form is only as good as the person filling it. Each is a
+  seam a real client would drop into: the values arrive on `CaseInput`, and a
+  KED/NICE, 홈택스, or CRS client would replace those fields without touching
+  anything downstream.
+- **Nothing checks the form against the filing.** A 과세표준 five times the
+  audited 매출액 produces a V-24 of 400% and no complaint; that has already
+  happened once in this repo's own seed data. A plausibility check against
+  `fin.statements` would catch it.
+- **No completeness checklist.** It cannot be a flat list of required
+  sections: keyword presence is not section presence (재무상태표 appears in a
+  table of contents as well as on the actual statement page), and some
+  section absences are themselves correct depending on accounting framework
+  and company size (see `WORKLOG.md`, "Open design question — the checklist
+  can't be a flat list").
+- **`fin.vat_revenue` is typed in.** No 부가가치세과세표준증명원 is read; V-24 is
+  computed against whatever 과세표준 the form carries.
+- **The ACODE map is validated against one company.** Every field→ACODE pair in
+  `agents/dart_financials.py` was observed in 에이유씨's three filings and is
+  identical across all of them, but that is one filer and one accounting
+  framework. `trade_receivables` and `current_portion_ltd` have no observed
+  ACODE at all — 에이유씨 prints 분양미수금 rather than 매출채권 — and fall back
+  to a label match scoped to the statement table. A second company's filings
+  would be the first real test of both.
+- **`industry_code` has no documented taxonomy and varies in width** (3 to 5
+  digits observed). Any rule keyed on 업종 must compare a prefix, not match
+  the whole string, or it will silently miss every company whose code is
+  narrower than the rule's table.
+- **No scan is read at all.** The vision path is deleted: `corp.reg_number`
+  comes from DART, and 과세표준 comes from the form. A `business_registration`
+  image in a case folder is now classified and ignored. A cross-check of a
+  scanned BRN against DART's own `bizr_no` would have to be rebuilt.
+- **There is no viewer.** `ui/form.py` puts a case in; nothing renders what
+  comes out. `CreditCase`, `Derived`, and `Rating` are readable only as the JSON
+  and terminal output of `agents.processing_agent` and `agents.orchestrator`.
+- **`eval/runs/` and `eval/fixtures/` are frozen.** `eval/score.py` still reads
+  them, but nothing writes them any more — `eval/run.py` was the only writer.
+  The two JSON files there are a saved `Extracted` and a deliberately broken one,
+  kept because `score.report` is the only thing that exercises the invariants
+  outside the live path.
+- **Nothing checks a filing against the case folder it sits in.** `case_dir_for`
+  routes a *download* by `corp_name`, but a filing dropped into a folder by hand
+  is never verified against that folder's company. `process` resolves the filer
+  through DART from the form's `corp_name` independently, so a mismatch surfaces
+  as a surprising BRN rather than as an error naming the real problem.
+
+See `WORKLOG.md` for the full, dated risk register — this list is the subset
+that is stable enough to commit.
