@@ -18,6 +18,7 @@ wheels/
 # directories
 Raw Files
 cache/llm/parsed
+context_docs
 
 # files
 WORKLOG.md

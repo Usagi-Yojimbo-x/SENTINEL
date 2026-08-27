@@ -184,16 +184,16 @@ class Application(BaseModel):
     amount: int = Field(
         ge=0,
         description="Requested principal, in 원. Whole 원 — not 천원, not 백만원.",
-        json_schema_extra={"code": "V-17", "path": "application.amount"},
+        json_schema_extra={"code": "V-01", "path": "application.amount"},
     )
     purpose: PURPOSE = Field(
         description="Purpose of the facility (자금용도). One of 운전자금, 시설자금, 창업자금, 대환.",
-        json_schema_extra={"code": "V-18", "path": "application.purpose"},
+        json_schema_extra={"code": "V-02", "path": "application.purpose"},
     )
     tenor_months: int = Field(
         ge=1,
         description="Facility tenor, in months. 36 means three years.",
-        json_schema_extra={"code": "V-19", "path": "application.tenor_months"},
+        json_schema_extra={"code": "V-03", "path": "application.tenor_months"},
     )
 
 
@@ -228,11 +228,11 @@ class CreditBureau(BaseModel):
         description="Corporate credit grade (기업신용등급). NICE디앤비's AAA–D "
         "ladder, 22 notches; the ± "
         "notch applies only to the six grades AA through CCC.",
-        json_schema_extra={"code": "V-13", "path": "cb.corp_grade"},
+        json_schema_extra={"code": "V-09", "path": "cb.corp_grade"},
     )
     corp_delinquency: Delinquency = Field(
         description="The company's own delinquency record.",
-        json_schema_extra={"code": "V-14", "path": "cb.corp_delinquency"},
+        json_schema_extra={"code": "V-10", "path": "cb.corp_delinquency"},
     )
     ceo_grade: int = Field(
         ge=1,
@@ -240,12 +240,12 @@ class CreditBureau(BaseModel):
         description="The CEO's NICE personal credit score (개인신용평점), 1–1000. "
         "Higher is better — this is "
         "the score, not the retired 1–10 등급 scale.",
-        json_schema_extra={"code": "V-15", "path": "cb.ceo_grade"},
+        json_schema_extra={"code": "V-11", "path": "cb.ceo_grade"},
     )
     ceo_delinquency: Delinquency = Field(
         description="The CEO's personal delinquency record. A 대표이사's own credit is read "
         "alongside the company's.",
-        json_schema_extra={"code": "V-16", "path": "cb.ceo_delinquency"},
+        json_schema_extra={"code": "V-12", "path": "cb.ceo_delinquency"},
     )
 
 
@@ -261,7 +261,7 @@ class TaxStatus(BaseModel):
         description="Whether the company is in arrears (체납), from the 납세증명서. "
         "A company with no 증명서 is "
         "unknown, not compliant — do not default this to false.",
-        json_schema_extra={"code": "V-06", "path": "tax.arrears_flag"},
+        json_schema_extra={"code": "V-13", "path": "tax.arrears_flag"},
     )
     arrears_amount: int = Field(
         ge=0, description="Amount in arrears, in 원. 0 when not 체납."
@@ -528,7 +528,7 @@ class CaseInput(BaseModel):
         description="Appraised value by class of collateral. No filing prints an "
         "appraisal, so "
         "this comes from a 감정평가서.",
-        json_schema_extra={"code": "V-08", "path": "collateral[].appraised_value"},
+        json_schema_extra={"code": "V-15", "path": "collateral[].appraised_value"},
     )
     vat_revenue: list[VatEntry] = Field(
         default_factory=list,
@@ -536,7 +536,7 @@ class CaseInput(BaseModel):
         "up to 3 years. "
         "A 감사보고서 cannot supply this — its only 부가세 line is 부가가치세대급금, "
         "a balance-sheet asset.",
-        json_schema_extra={"code": "V-05", "path": "fin.vat_revenue"},
+        json_schema_extra={"code": "V-08", "path": "fin.vat_revenue"},
     )
     group_total: int | None = Field(
         default=None,
@@ -544,5 +544,5 @@ class CaseInput(BaseModel):
         "establishes only the "
         "filer's own borrowings, so an affiliate total has to come from the "
         "bank's exposure system. Leave blank when there is no 계열.",
-        json_schema_extra={"code": "V-12", "path": "exposure.group_total"},
+        json_schema_extra={"code": "V-18", "path": "exposure.group_total"},
     )

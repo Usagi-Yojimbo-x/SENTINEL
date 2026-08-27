@@ -98,12 +98,18 @@ Each level is fenced off in `schema.py` by a banner comment, because the
 distinction is the point: what a filing said, what arithmetic concluded, and
 what another model decided are three different kinds of claim.
 
-### The 19 intake variables — V-01 to V-19
+### The 18 intake variables — V-01 to V-18
 
-The manuscript reserves V-01–V-19 for the intake source map without enumerating
-them. Assigned here in the order of its own D.2.1 variable list, so the numbering
-is auditable rather than folklore. **Ten of the nineteen come from the form** —
-those are the ones whose real source is a system this project cannot reach.
+The manuscript enumerates these in §1 of its own data dictionary, and the
+numbering here is its numbering, field for field. (Build Pack v0.1, §1; the PDF
+and a markdown conversion of pp. 4–6 sit in `context_docs/`, which is gitignored
+— cite it, but do not assume a reader can open it.) An earlier revision of this
+spec claimed the manuscript reserved the range without enumerating it, and
+assigned a different order; that was wrong, and every L0 code moved when it was
+corrected.
+
+**Eleven of the eighteen come from the form** — those are the ones whose real
+source is a system this project cannot reach.
 
 Five origins: `form` (typed into `ui/form.py`) · `parsed` (read from a filing's
 own markup, no model call) · `extracted` (read off a document by a model) ·
@@ -111,30 +117,52 @@ own markup, no model call) · `extracted` (read off a document by a model) ·
 
 | code | field | origin | source |
 |---|---|---|---|
-| V-01 | `corp.reg_number` | DART | `company.json` 기업개황, keyed off `corp_name` |
-| V-02 | `corp.industry_code` | DART | same |
-| V-03 | `corp.years_in_business` | computed | `est_dt` → `years_between(established_date, as_of)` |
-| V-04 | `fin.statements[3y]` | parsed \| extracted | ACODE for an XML filing, a model for a PDF (§6) |
-| V-05 | `fin.vat_revenue[3y]` | **form** | 부가가치세과세표준증명원 |
-| V-06 | `tax.*` | **form** | 납세증명서 (국세) + 지방세납세증명서 |
-| V-07 | `collateral[]` rows | extracted | 주석 제공받은 담보자산 (설정금액) |
-| V-08 | `collateral[i].appraised_value` | **form** | 감정평가서 |
-| V-09 | `guarantee` | extracted | 주석 우발채무와 약정사항 |
-| V-10 | `exposure` borrowings | parsed | 재무상태표, ACODE |
-| V-11 | `exposure.existing_total` | computed | `total_exposure`, summed across the borrowing lines |
-| V-12 | `exposure.group_total` | **form** | the bank's exposure system |
-| V-13 | `cb.corp_grade` | **form** | KED / NICE |
-| V-14 | `cb.corp_delinquency` | **form** | same |
-| V-15 | `cb.ceo_grade` | **form** | same |
-| V-16 | `cb.ceo_delinquency` | **form** | same |
-| V-17 | `application.amount` | **form** | the applicant |
-| V-18 | `application.purpose` | **form** | the applicant |
-| V-19 | `application.tenor_months` | **form** | the applicant |
+| V-01 | `application.amount` | **form** | the applicant |
+| V-02 | `application.purpose` | **form** | the applicant |
+| V-03 | `application.tenor_months` | **form** | the applicant |
+| V-04 | `corp.reg_number` | DART | `company.json` 기업개황, keyed off `corp_name` |
+| V-05 | `corp.industry_code` | DART | same |
+| V-06 | `corp.years_in_business` | computed | `est_dt` → `years_between(established_date, as_of)` |
+| V-07 | `fin.statements[3y]` | parsed \| extracted | ACODE for an XML filing, a model for a PDF (§6) |
+| V-08 | `fin.vat_revenue[3y]` | **form** | 부가가치세과세표준증명원 |
+| V-09 | `cb.corp_grade` | **form** | KED / NICE |
+| V-10 | `cb.corp_delinquency` | **form** | same |
+| V-11 | `cb.ceo_grade` | **form** | same |
+| V-12 | `cb.ceo_delinquency` | **form** | same |
+| V-13 | `tax.*` | **form** | 납세증명서 (국세) + 지방세납세증명서 |
+| V-14 | `collateral[]` rows | extracted | 주석 제공받은 담보자산 (설정금액) |
+| V-15 | `collateral[i].appraised_value` | **form** | 감정평가서 |
+| V-16 | `guarantee` | extracted | 주석 우발채무와 약정사항 |
+| V-17 | `exposure.existing_total` | parsed → computed | 재무상태표 ACODE 단기차입금 / 장기차입금 / 유동성장기부채, summed by `total_exposure` |
+| V-18 | `exposure.group_total` | **form** | the bank's exposure system |
 
-`corp_name` is not itself a variable — it is the DART key that seeds V-01–V-03
-and locates the filing behind V-04, V-07, V-09, and V-10. `as_of` is an
-evaluation parameter, not a variable. V-20 (a completeness checklist) is not
-built; see §13.
+`corp_name` is not itself a variable — it is the DART key that seeds V-04–V-06
+and locates the filing behind V-07, V-14, V-16, and V-17. `as_of` is an
+evaluation parameter, not a variable. V-19 does not exist: the manuscript's L0
+ends at V-18. V-20 (a completeness checklist) is not built; see §13.
+
+#### Divergences from the manuscript
+
+Matching the numbering makes semantic drift *harder* to notice, not easier, so
+the places where this repo and the manuscript disagree are named here rather
+than left to be rediscovered.
+
+- **V-17 source.** The manuscript takes `exposure.existing_total` from the Bank
+  core system. This repo has no core-system access and instead parses the
+  borrowing lines from 재무상태표 via ACODE and sums them. An earlier revision
+  gave those lines a code of their own; they are a provenance fact about V-17,
+  not a variable, since no rule references them.
+- **V-13 granularity.** The manuscript names only `tax.arrears_flag`; the repo's
+  `TaxStatus` also carries `arrears_amount` and `as_of`. Those are attributes of
+  V-13, not variables. The manuscript's intake validation for it — 증명서 date
+  within 30 days — is not enforced anywhere here.
+- **V-02 enum.** The manuscript has `{working_capital, facility, refinance}`
+  plus an open question (TBD-E02) about further categories; `PURPOSE` here is
+  운전자금 · 시설자금 · 창업자금 · 대환, so 창업자금 is a fourth category the
+  manuscript has not named.
+- **V-16 verification.** The manuscript expects a KODIT/KIBO letter verified
+  through the issuer's API. Here it is read out of 주석 with no verification
+  step, and §13 records that nothing checks it against reality.
 
 ### Derived (L2) variables
 
@@ -327,7 +355,7 @@ case.** `corp_grade: "AAA+"`, `ceo_grade: 1200`, `pd: 1.4`, `grade: "16"`, a
 negative 신청금액, a 0-month tenor, and an unlisted 자금용도 are each rejected by
 `CaseInput` — as a `literal_error` or a bounds error — rather than coerced.
 
-Current baseline: **1 failed, 7 passed, 2 skipped, 2 xfailed** — the failure is
+Current baseline: **1 failed, 12 passed, 2 skipped, 2 xfailed** — the failure is
 the known `table_to_md` continuation-table bug (a table spanning a PDF page
 break loses a data row), which does not affect DART XML filings since
 `dart_xml.table_md` reads the real `<THEAD>` instead.
@@ -463,6 +491,27 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   can't be a flat list").
 - **`fin.vat_revenue` is typed in.** No 부가가치세과세표준증명원 is read; V-24 is
   computed against whatever 과세표준 the form carries.
+- **The 주석 chain reads 담보 from every section, so a row is not an asset.**
+  A 감사보고서 discloses the same pledge more than once — in 차입금, explaining
+  what secures the borrowing, and again in 우발채무와 약정사항, listing collateral
+  received. The `note_templates` prompt says "Read the table of 담보 the company
+  *receives*, one entry per row" and scopes to no section, so both are harvested
+  and `collateral[]` carries the same asset twice. Two rows of one 종류 therefore
+  mean either two pledges or one pledge disclosed twice, and only the `page`
+  locator separates them: the FY2023 에이유씨 filing prints 부동산 1,632,000천원
+  and 4,068,000천원 in the *same* table (two real 근저당권), while the FY2024
+  filing prints 부동산 4,068,000천원 twice with identical provider and note from
+  `주석/7. 차입금` and `주석/10. 우발채무 및 약정사항` (one pledge, counted twice).
+  Three of ten cached extractions carry a duplicated 종류. This is the failure
+  `agents/dart_financials.py` guards against on the statements side — "A label
+  match is scoped to one statement table" — which the 주석 chain has no guard
+  for. Nothing currently sums collateral, and `process` reads only the newest
+  filing, whose rows are distinct today, so the defect is latent rather than
+  live; it fires when a filing with duplicate rows becomes newest, and anything
+  that sums `appraised_value` inherits it. The fix is to scope the prompt to
+  우발채무와 약정사항, which changes the prompt text and therefore the cache key,
+  re-billing every `FilingNotes` entry — which is why it is recorded here rather
+  than done.
 - **The ACODE map is validated against one company.** Every field→ACODE pair in
   `agents/dart_financials.py` was observed in 에이유씨's three filings and is
   identical across all of them, but that is one filer and one accounting
