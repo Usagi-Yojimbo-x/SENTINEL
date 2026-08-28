@@ -3,11 +3,18 @@ from eval.score import normalize, statements
 import json
 
 from .schema import (
+    BANK_POLICY_SOURCE,
     CreditCase,
     Derived,
+    DerivedBound,
+    DerivedCollateral,
     DerivedFin,
+    DerivedLimit,
     DerivedSeries,
+    DerivedTotal,
     DerivedValue,
+    HeadroomComponent,
+    RecognizedComponent,
     StatementSet,
 )
 
@@ -118,19 +125,27 @@ def debt_ratio(case: CreditCase) -> DerivedValue:
     """V-21 부채비율 — total_liabilities / total_equity × 100, latest FY."""
     statement = latest(case)
     if statement is None:
-        return DerivedValue(value=None, fy=[], reason="no statements")
+        return DerivedValue(value=None, fy=[], reason="no statements", cause="input")
 
     # Delegates to RATIOS so the formula and its non-positive-denominator guard
     # live in exactly one place. A null here is 자본잠식 or a missing operand.
     value = ratios(statement.balance_sheet.model_dump())["debt_to_equity"]
     if value is None:
         equity = statement.balance_sheet.total_equity
+        capital_erosion = equity is not None and equity.value <= 0
         reason = (
             "negative or zero equity (자본잠식)"
-            if equity is not None and equity.value <= 0
+            if capital_erosion
             else "missing 부채총계 or 자본총계"
         )
-        return DerivedValue(value=None, fy=[statement.fy], reason=reason)
+        # 자본잠식 is a fact about the company, not a gap in the data — the
+        # ratio is genuinely undefined and abstaining is the right answer.
+        return DerivedValue(
+            value=None,
+            fy=[statement.fy],
+            reason=reason,
+            cause="domain" if capital_erosion else "input",
+        )
 
     return DerivedValue(value=value, fy=[statement.fy])
 
@@ -139,7 +154,7 @@ def interest_coverage(case: CreditCase) -> DerivedValue:
     """V-22 이자보상배율 — operating_income / interest_expense, latest FY."""
     statement = latest(case)
     if statement is None:
-        return DerivedValue(value=None, fy=[], reason="no statements")
+        return DerivedValue(value=None, fy=[], reason="no statements", cause="input")
 
     income = statement.income_statement
     values, _ = _won(
@@ -152,7 +167,10 @@ def interest_coverage(case: CreditCase) -> DerivedValue:
     missing = [k for k in ("operating_income", "interest_expense") if k not in values]
     if missing:
         return DerivedValue(
-            value=None, fy=[statement.fy], reason=f"missing {', '.join(missing)}"
+            value=None,
+            fy=[statement.fy],
+            reason=f"missing {', '.join(missing)}",
+            cause="input"
         )
 
     # No interest expense means coverage is undefined, not infinite — a company
@@ -160,7 +178,12 @@ def interest_coverage(case: CreditCase) -> DerivedValue:
     # kept signed, unlike negative equity: failing to cover interest is a real
     # result and it orders correctly.
     if values["interest_expense"] <= 0:
-        return DerivedValue(value=None, fy=[statement.fy], reason="no interest expense")
+        return DerivedValue(
+            value=None,
+            fy=[statement.fy],
+            reason="no interest expense",
+            cause="domain",
+        )
 
     ratio = values["operating_income"] / values["interest_expense"]
     return DerivedValue(value=round(ratio, 2), fy=[statement.fy])
@@ -179,13 +202,19 @@ def revenue_trend(case: CreditCase) -> DerivedValue:
     # no rate to compute.
     if len(years) < 2:
         return DerivedValue(
-            value=None, fy=years, reason=f"need 2+ fiscal years, have {len(years)}"
+            value=None,
+            fy=years,
+            reason=f"need 2+ fiscal years, have {len(years)}",
+            cause="input"
         )
 
     start, end = by_fy[years[0]], by_fy[years[-1]]
     if start <= 0:
         return DerivedValue(
-            value=None, fy=years, reason=f"non-positive revenue in FY{years[0]}"
+            value=None,
+            fy=years,
+            reason=f"non-positive revenue in FY{years[0]}",
+            cause="domain"
         )
 
     # Intervals, not years: FY2023–FY2025 is three years but two periods of
@@ -232,22 +261,31 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
     years = sorted(set(audited) | set(declared) | unscalable, reverse=True)
     if not years:
         return DerivedSeries(
-            value=None, fy=[], reason="no statements and no 과세표준증명원"
+            value=None,
+            fy=[],
+            reason="no statements and no 과세표준증명원",
+            cause="input"
         )
 
     gaps: dict[int, float] = {}
     skipped: dict[int, str] = {}
+    skipped_cause: dict[int, str] = {}
     for fy in years:
         if fy in unscalable:
             skipped[fy] = "unrecognised 단위 on a 과세기간"
+            skipped_cause[fy] = "input"
         elif fy not in audited:
             skipped[fy] = "no 매출액 for this fiscal year"
+            skipped_cause[fy] = "input"
         elif fy not in declared:
             skipped[fy] = "no 과세표준 for this fiscal year"
+            skipped_cause[fy] = "input"
         # A non-positive 과세표준 makes the gap unevaluable, not enormous —
-        # the same denominator rule every other ratio here holds to.
+        # the same denominator rule every other ratio here holds to. The figure
+        # arrived; it just cannot be a denominator.
         elif declared[fy] <= 0:
             skipped[fy] = "non-positive 과세표준"
+            skipped_cause[fy] = "domain"
         else:
             gaps[fy] = round(abs(audited[fy] - declared[fy]) / declared[fy] * 100, 2)
 
@@ -256,21 +294,259 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
             value=None,
             fy=[],
             reason="no evaluable fiscal year — see skipped",
+            # The year-level causes decide the variable's: if every skip was a
+            # domain fact, the variable abstained correctly.
+            cause=(
+                "domain"
+                if skipped_cause and set(skipped_cause.values()) == {"domain"}
+                else "input"
+            ),
             skipped=skipped,
+            skipped_cause=skipped_cause,
         )
 
-    return DerivedSeries(value=gaps, fy=sorted(gaps, reverse=True), skipped=skipped)
+    return DerivedSeries(
+        value=gaps,
+        fy=sorted(gaps, reverse=True),
+        skipped=skipped,
+        skipped_cause=skipped_cause,
+    )
+
+
+# --- L4 derived variables -----------------------------------------------------
+# V-26 reads an L0 appraisal and a bank policy ratio rather than the statements,
+# which is what puts it a layer above the four above it.
+
+
+def recognized_value(case: CreditCase) -> DerivedTotal:
+    """V-26 담보인정가액 — Σ 감정평가액 × 담보인정비율, summed over 종류 (V-15).
+
+    **Summed by 종류, not by row.** The form supplies one 감정평가서 figure per
+    class and `process` broadcasts it onto every row of that class, correctly —
+    each 부동산 row really is covered by the 부동산 appraisal. Summing row-wise
+    would then count one appraisal once per row, and the row count is not a
+    count of assets anyway: a 감사보고서 discloses the same pledge in both the
+    차입금 and 우발채무 notes and the 주석 chain harvests both (PROJECT_SPEC §13).
+    Grouping by 종류 makes both problems unreachable.
+
+    The ratio is the bank's, not the asset's, so the result records where it came
+    from in `policy`. TBD-E11 is still open — nothing here is expert-confirmed.
+    """
+    if not case.collateral:
+        return DerivedTotal(
+            value=None,
+            fy=[],
+            reason="no collateral rows on the case",
+            cause="input",
+        )
+
+    # Group by 종류. Rows of one class share an appraisal and a ratio; what
+    # differs between them is 설정금액, which V-26 does not read.
+    by_kind: dict[str, list] = {}
+    for item in case.collateral:
+        by_kind.setdefault(item.kind, []).append(item)
+
+    components: list[RecognizedComponent] = []
+    total = 0.0
+    fy: set[int] = set()
+    abstain: str | None = None
+
+    for kind, rows in by_kind.items():
+        # One appraised value per 종류. `_won` drops absent lines and reports an
+        # unrecognised 단위, which must abstain rather than silently vanish.
+        seen: set[int] = set()
+        unscalable = False
+        for row in rows:
+            values, problems = _won({"appraised_value": row.appraised_value})
+            if problems:
+                unscalable = True
+            elif "appraised_value" in values:
+                seen.add(values["appraised_value"])
+                if row.appraised_value.fy is not None:
+                    fy.add(row.appraised_value.fy)
+
+        ratio = next((r.recognition_ratio for r in rows if r.recognition_ratio is not None), None)
+
+        if unscalable:
+            # Dropping the component would understate the total and turn a unit
+            # problem into a fabricated finding. Same rule as `total_exposure`.
+            reason = "unrecognised 단위 on a 감정평가액"
+            abstain = abstain or f"{reason} (종류 {kind})"
+        elif len(seen) > 1:
+            # Unreachable while appraisals are keyed by 종류; reachable the moment
+            # they go per-row. The model must not silently pick one.
+            reason = "conflicting 감정평가액 for this 종류"
+            abstain = abstain or f"{reason} (종류 {kind})"
+        elif not seen:
+            # No appraisal is an absence, not an abstention: this 종류 simply
+            # contributes nothing, and the others still add up.
+            reason = "no 감정평가액 for this 종류"
+        elif ratio is None:
+            # A missing ratio is different. Treating it as zero would understate
+            # 담보인정가액 with no visible cause, so it abstains the whole total.
+            reason = "no 담보인정비율 for this 종류"
+            abstain = abstain or f"{reason} (종류 {kind})"
+        else:
+            reason = None
+
+        appraised = seen.pop() if len(seen) == 1 else None
+        recognized = (
+            round(appraised * ratio, 2)
+            if reason is None and appraised is not None and ratio is not None
+            else None
+        )
+        if recognized is not None:
+            total += recognized
+
+        components.append(
+            RecognizedComponent(
+                kind=kind,
+                appraised_value=appraised,
+                ratio=ratio,
+                recognized=recognized,
+                reason=reason,
+                cause="input" if reason else None,
+            )
+        )
+
+    # Components are kept even when the total abstains: an analyst handed a bare
+    # null cannot tell a missing appraisal from a missing policy.
+    if abstain is not None:
+        return DerivedTotal(
+            value=None,
+            fy=sorted(fy, reverse=True),
+            reason=abstain,
+            cause="input",
+            policy=BANK_POLICY_SOURCE,
+            components=components,
+        )
+
+    if not any(c.recognized is not None for c in components):
+        return DerivedTotal(
+            value=None,
+            fy=sorted(fy, reverse=True),
+            reason="no 종류 has both an 감정평가액 and a 담보인정비율",
+            cause="input",
+            policy=BANK_POLICY_SOURCE,
+            components=components,
+        )
+
+    return DerivedTotal(
+        value=round(total, 2),
+        fy=sorted(fy, reverse=True),
+        policy=BANK_POLICY_SOURCE,
+        components=components,
+    )
+
+
+def limit_headroom(case: CreditCase) -> DerivedBound:
+    """V-27 여신한도 여유 — caps − (기존 여신 + 계열 여신 + 신청금액).
+
+    Two caps, because R-31 reads a breach of either: 동일인 한도 covers this
+    borrower alone, 동일차주(계열) 한도 covers the borrower plus its 계열. The
+    headline figure is the **binding** one — the minimum — because a case can sit
+    comfortably inside one and breach the other, and a single number that hid
+    that would be worse than none. Both appear in `components` regardless.
+
+    `group_total` is the affiliates' exposure *excluding* this borrower (see its
+    field description), so adding it to `existing_total` does not double-count.
+
+    A negative headroom is returned signed rather than abstained: a breach is the
+    result R-31 exists to read, and it orders correctly. That is the
+    `interest_coverage` rule, not the `debt_ratio` one — nothing here is a
+    denominator.
+    """
+    caps = case.exposure.caps
+    amount = case.application.amount
+
+    # Operands through `normalize`, never `LineItem.value` — 기존 여신 is summed
+    # by `total_exposure` from lines that may each carry a different 단위.
+    values, problems = _won(
+        {
+            "existing_total": case.exposure.existing_total,
+            "group_total": case.exposure.group_total,
+        }
+    )
+    if problems:
+        return DerivedBound(
+            value=None,
+            fy=[],
+            reason="unrecognised 단위 on an exposure line",
+            cause="input",
+            policy=BANK_POLICY_SOURCE,
+        )
+
+    fy = [
+        item.fy
+        for item in (case.exposure.existing_total, case.exposure.group_total)
+        if item is not None and item.fy is not None
+    ]
+
+    # A null `existing_total` means `total_exposure` could not compute one, not
+    # that the borrower has no debt — so it abstains rather than counting zero.
+    # A blank `group_total` is the opposite: the form says to leave it blank when
+    # there is no 계열, so blank is a fact and zero is the right reading.
+    existing = values.get("existing_total")
+    group = values.get("group_total", 0)
+
+    plans = [
+        ("single_borrower", caps.single_borrower, existing, amount),
+        ("group", caps.group, existing, group + amount),
+    ]
+
+    components: list[HeadroomComponent] = []
+    for name, limit, own, rest in plans:
+        if limit is None:
+            reason, committed, headroom = "no 여신한도 entered for this cap", None, None
+        elif own is None:
+            reason, committed, headroom = (
+                "no 기존 여신 total — see exposure.existing_total",
+                None,
+                None,
+            )
+        else:
+            reason, committed = None, own + rest
+            headroom = round(float(limit - committed), 2)
+        components.append(
+            HeadroomComponent(
+                cap=name, limit=limit, committed=committed,
+                headroom=headroom, reason=reason,
+                cause="input" if reason else None,
+            )
+        )
+
+    evaluable = [c.headroom for c in components if c.headroom is not None]
+    if not evaluable:
+        # Components carry the cause, as V-26's do: a reader handed a bare null
+        # cannot tell a missing cap from a missing exposure total.
+        return DerivedBound(
+            value=None,
+            fy=sorted(set(fy), reverse=True),
+            reason="no evaluable 여신한도 — see components",
+            cause="input",
+            policy=BANK_POLICY_SOURCE,
+            components=components,
+        )
+
+    return DerivedBound(
+        value=min(evaluable),
+        fy=sorted(set(fy), reverse=True),
+        policy=BANK_POLICY_SOURCE,
+        components=components,
+    )
 
 
 def derive(case: CreditCase) -> Derived:
-    """Every L2 variable for one case."""
+    """Every derived variable for one case — L2 (fin) and L4 (collateral, limit)."""
     return Derived(
         fin=DerivedFin(
             debt_ratio=debt_ratio(case),
             interest_coverage=interest_coverage(case),
             revenue_trend=revenue_trend(case),
             vat_gap=vat_gap(case),
-        )
+        ),
+        collateral=DerivedCollateral(recognized_value=recognized_value(case)),
+        limit=DerivedLimit(headroom=limit_headroom(case)),
     )
 
 

@@ -271,6 +271,36 @@ class TaxStatus(BaseModel):
     )
 
 
+class LendingCaps(BaseModel):
+    """여신한도 — the bank's lending limits, not the borrower's numbers.
+
+    A cap is a share of the *bank's* 자기자본 (은행법 제35조 동일인 여신한도), so
+    it appears in no 감사보고서 and the applicant does not know it. Entered on
+    the form like 담보인정비율 and stamped `BANK_POLICY_SOURCE` for the same
+    reason: it is policy, not a fact about this borrower.
+
+    Both are optional. A cap left blank abstains its own headroom rather than
+    defaulting to something permissive — an unknown limit is not an infinite one.
+    """
+
+    single_borrower: int | None = Field(
+        default=None,
+        ge=0,
+        description="동일인 여신한도, in 원 — the ceiling on this borrower alone. "
+        "**A bank input**: a share of the bank's 자기자본, not anything the "
+        "applicant states. Leave blank if unknown; V-27 then abstains this cap "
+        "rather than assuming there is room. TBD-E12 is open, so nothing "
+        "entered here is expert-confirmed.",
+    )
+    group: int | None = Field(
+        default=None,
+        ge=0,
+        description="동일차주(계열) 여신한도, in 원 — the ceiling on the borrower "
+        "and its 계열 together. **A bank input**, same basis as the "
+        "single-borrower cap. Leave blank if unknown.",
+    )
+
+
 # --- The credit case ---------------------------------------------------------
 # The credit-eval stage's input contract. Extraction models above hold only what
 # a page physically prints; everything derived, fetched, or mocked is assembled
@@ -306,9 +336,21 @@ class CaseCorp(CorpProfile):
 
 
 class Collateral(CollateralItem):
-    """A collateral row on the case: what the filing printed, plus an appraisal."""
+    """A collateral row on the case: what the filing printed, plus an appraisal.
+
+    Three authorities meet on one row. `registered_amount` is 설정금액, which the
+    filing prints; `appraised_value` is 감정평가액, which an appraiser measured;
+    `recognition_ratio` is 담보인정비율, which the bank decided. Only the first
+    came out of a document.
+    """
 
     appraised_value: LineItem | None  # 감정평가액 — MOCKED, no document source
+    # 담보인정비율 — the bank's 여신 정책, not a fact about the asset, so it is a
+    # bare fraction rather than a LineItem: no document states it and there is no
+    # page to cite. V-26 reads it; `DerivedTotal.policy` records where it came
+    # from. None means the bank entered no ratio for this 종류, which abstains
+    # V-26 rather than contributing zero.
+    recognition_ratio: float | None = None
 
 
 class CaseFinancials(BaseModel):
@@ -324,7 +366,11 @@ class CaseFinancials(BaseModel):
 class CaseExposure(Exposure):
     """Exposure with the group figure a single filing can't establish alone."""
 
-    group_total: LineItem | None  # 계열 합산 여신 — MOCKED
+    group_total: LineItem | None  # 계열 여신, excluding this borrower — MOCKED
+    # 여신한도 — the bank's limits, not this borrower's exposure. Bare ints
+    # rather than LineItems for the same reason `Collateral.recognition_ratio`
+    # is a bare float: no document states them and there is no page to cite.
+    caps: LendingCaps = Field(default_factory=lambda: LendingCaps())
 
 
 class CreditCase(BaseModel):
@@ -345,10 +391,20 @@ class CreditCase(BaseModel):
     exposure: CaseExposure
 
 
-# --- L2: derived, not collected -----------------------------------------------
+# --- L2 / L4: derived, not collected ------------------------------------------
 # Everything above is collected — read off a document, fetched from DART, or
 # mocked. Everything below is computed from it. The split is kept in the type
 # system so nothing blurs what a filing said against what arithmetic concluded.
+#
+# Two layers live here. `DerivedFin` is L2, computed from the statements alone.
+# `DerivedCollateral` is L4: V-26 multiplies an L0 appraisal by a bank policy
+# ratio, so it reads further down the case than any L2 variable does. They share
+# a fence because the contract is the same — nothing below was collected.
+
+
+# Why a derived variable abstained. The distinction exists so V-30 can tell a
+# pipeline that failed from one that correctly declined to answer.
+CAUSE = Literal["input", "domain"] | None
 
 
 class DerivedValue(BaseModel):
@@ -362,6 +418,12 @@ class DerivedValue(BaseModel):
     value: float | None
     fy: list[int]  # the fiscal years actually used, in the order used
     reason: str | None = None  # set only when value is None
+    # Why `value` is None. `input` means an operand did not arrive — a real
+    # quality signal, which V-30 reads. `domain` means the operands were sound
+    # and the answer is genuinely undefined: 자본잠식, no interest expense, a
+    # single fiscal year. That is a *correct* result, so it must not lower an
+    # agent's confidence. See agents/confidence.py.
+    cause: CAUSE = None
 
 
 class DerivedSeries(BaseModel):
@@ -377,13 +439,85 @@ class DerivedSeries(BaseModel):
     value: dict[int, float] | None  # fy -> value, evaluable years only
     fy: list[int]  # the fiscal years actually evaluated, newest first
     reason: str | None = None  # set only when value is None
+    # Why `value` is None. `input` means an operand did not arrive — a real
+    # quality signal, which V-30 reads. `domain` means the operands were sound
+    # and the answer is genuinely undefined: 자본잠식, no interest expense, a
+    # single fiscal year. That is a *correct* result, so it must not lower an
+    # agent's confidence. See agents/confidence.py.
+    cause: CAUSE = None
     # fy -> why that year has no value. A missing year is an abstention with a
     # cause, not an absence — same reasoning as the `skip` state in score.check.
     skipped: dict[int, str] = Field(default_factory=dict)
+    # fy -> "input" | "domain", parallel to `skipped`. A separate dict rather
+    # than a model so `skipped`'s shape — and everything that reads it — is
+    # unchanged.
+    skipped_cause: dict[int, str] = Field(default_factory=dict)
+
+
+class RecognizedComponent(BaseModel):
+    """One 담보 종류's contribution to V-26 — or the reason it made none.
+
+    A 종류 excluded from the sum and a 종류 that contributed zero are different
+    facts, and the total alone cannot tell them apart. Same reasoning as
+    `DerivedSeries.skipped`: an absence with a stated cause beats a silent one.
+    """
+
+    kind: str
+    appraised_value: int | None  # 원, normalized — not the raw LineItem
+    ratio: float | None  # 담보인정비율 the bank supplied for this 종류
+    recognized: float | None  # appraised_value × ratio
+    reason: str | None = None  # set only when `recognized` is None
+    cause: CAUSE = None
+
+
+class DerivedTotal(DerivedValue):
+    """A derived value summed over components, keeping the components.
+
+    Subclasses `DerivedValue` rather than restating it so anything that reads
+    `value` / `fy` / `reason` off a derived variable keeps working unchanged.
+
+    `policy` is the point of the extra field. A `LineItem.source` names the
+    document a number was read from; the ratios behind this total were read off
+    no document — they are the bank's, entered on the form and marked as such.
+    A number that rests on policy has to say whose policy.
+    """
+
+    policy: str | None = None  # where the ratios came from, e.g. BANK_POLICY_SOURCE
+    components: list[RecognizedComponent] = Field(default_factory=list)
+
+
+class HeadroomComponent(BaseModel):
+    """One cap's headroom — or the reason it has none.
+
+    Named per cap rather than folded into a single figure because a case can sit
+    comfortably inside its 동일인 한도 and still breach the 계열 한도. The
+    binding cap is the answer; the other one is the evidence that it binds.
+    """
+
+    cap: str  # "single_borrower" | "group"
+    limit: int | None  # 원, as the bank entered it
+    committed: int | None  # 원, what counts against this cap
+    headroom: float | None  # limit − committed; negative means breached
+    reason: str | None = None  # set only when `headroom` is None
+    cause: CAUSE = None
+
+
+class DerivedBound(DerivedValue):
+    """A derived value reduced from several bounds, keeping the bounds.
+
+    Same shape of claim as `DerivedTotal` and for the same reason — the headline
+    number is a reduction, and a reader who cannot see what went into it cannot
+    tell a comfortable margin under one cap from a near-breach under another.
+    Kept separate from `DerivedTotal` rather than generalised: that one is keyed
+    by 종류 and multiplies, this one is keyed by cap and subtracts.
+    """
+
+    policy: str | None = None  # where the caps came from, e.g. BANK_POLICY_SOURCE
+    components: list[HeadroomComponent] = Field(default_factory=list)
 
 
 class DerivedFin(BaseModel):
-    """Financial variables derived from `CreditCase.fin`."""
+    """Financial variables derived from `CreditCase.fin`. L2."""
 
     debt_ratio: DerivedValue  # V-21, 부채비율
     interest_coverage: DerivedValue  # V-22, 이자보상배율
@@ -391,10 +525,28 @@ class DerivedFin(BaseModel):
     vat_gap: DerivedSeries  # V-24, 부가세 신고매출 괴리율
 
 
-class Derived(BaseModel):
-    """L2 variables computed from a CreditCase. Nothing here was collected."""
+class DerivedCollateral(BaseModel):
+    """Collateral variables derived from `CreditCase.collateral`. L4."""
 
-    fin: DerivedFin
+    recognized_value: DerivedTotal  # V-26, 담보인정가액
+
+
+class DerivedLimit(BaseModel):
+    """Limit variables derived from `CreditCase.exposure`. L4."""
+
+    headroom: DerivedBound  # V-27, 여신한도 여유
+
+
+class Derived(BaseModel):
+    """Variables computed from a CreditCase. Nothing here was collected.
+
+    One sub-model per layer. `orchestrator` iterates `model_fields` rather than
+    naming them, so adding a layer here cannot silently print nothing.
+    """
+
+    fin: DerivedFin  # L2
+    collateral: DerivedCollateral  # L4
+    limit: DerivedLimit  # L4
 
 
 # --- L3: rated, not computed --------------------------------------------------
@@ -459,6 +611,12 @@ class Rating(BaseModel):
 # for one read off a filing.
 FORM_SOURCE = "form:case_input.json"
 
+# A form value the *bank* supplies out of its own 여신 정책 — not stated by the
+# applicant, and not measured by an appraiser. Both kinds arrive on the same
+# case_input.json, so the filename alone cannot separate them and the source
+# string has to.
+BANK_POLICY_SOURCE = "form:case_input.json#bank_policy"
+
 
 class Appraisal(BaseModel):
     """감정평가액 for one class of collateral, from a 감정평가서."""
@@ -473,6 +631,31 @@ class Appraisal(BaseModel):
         description="Appraised value (감정평가액), in 원. What the asset is worth — not "
         "설정금액, the encumbrance registered against it, which the filing prints "
         "and the pipeline reads for itself.",
+    )
+
+
+class RecognitionRatio(BaseModel):
+    """담보인정비율 for one class of collateral — the bank's policy, not the asset's.
+
+    Deliberately not a field on `Appraisal`. An appraisal is what an appraiser
+    measured about the asset; a recognition ratio is what the bank decided to
+    lend against it. Same 종류 key, two different authorities, so they are
+    entered apart and carry different `source` strings downstream.
+    """
+
+    kind: str = Field(
+        description="Class of collateral (담보 종류). Must match the 종류 used "
+        "under Appraised value — 부동산, 주식, 예금 — since the two are joined "
+        "on it.",
+    )
+    ratio: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="Recognition ratio (담보인정비율) as a fraction: 0.70 is 70%. "
+        "Not a percentage. Capped at 1.0 — recognising more than the asset was "
+        "appraised at is not a haircut. This is the bank's own 여신 정책 figure; "
+        "the banking expert has not confirmed the table (TBD-E11), so nothing "
+        "entered here is authoritative yet.",
     )
 
 
@@ -530,6 +713,17 @@ class CaseInput(BaseModel):
         "this comes from a 감정평가서.",
         json_schema_extra={"code": "V-15", "path": "collateral[].appraised_value"},
     )
+    recognition_ratios: list[RecognitionRatio] = Field(
+        default_factory=list,
+        description="담보인정비율 by class of collateral — **a bank input**, from "
+        "the bank's own 여신 정책. Not stated by the applicant and not read off "
+        "the 감정평가서: it is what the bank will lend against an appraised "
+        "asset, not what the asset is worth. A 종류 with an 감정평가액 but no "
+        "ratio here abstains V-26 rather than counting as zero.",
+        # No V-code: the manuscript's L0 closes at V-18, and the ratio table is
+        # TBD-E11 — a policy input to V-26, not a variable of its own.
+        json_schema_extra={"code": "—", "path": "collateral[].recognition_ratio"},
+    )
     vat_revenue: list[VatEntry] = Field(
         default_factory=list,
         description="VAT-declared revenue (과세표준) by fiscal year, newest first, "
@@ -540,9 +734,20 @@ class CaseInput(BaseModel):
     )
     group_total: int | None = Field(
         default=None,
-        description="Group-wide exposure (계열 합산 여신), in 원. A single filing "
-        "establishes only the "
-        "filer's own borrowings, so an affiliate total has to come from the "
-        "bank's exposure system. Leave blank when there is no 계열.",
+        description="Affiliate exposure (계열 여신), in 원 — **excluding this "
+        "borrower's own**. V-27 adds it to `exposure.existing_total`, so a "
+        "figure that already included the borrower would count that exposure "
+        "twice. A single filing establishes only the filer's own borrowings, so "
+        "this comes from the bank's exposure system. Leave blank when there is "
+        "no 계열; blank means none, not unknown.",
         json_schema_extra={"code": "V-18", "path": "exposure.group_total"},
+    )
+    caps: LendingCaps = Field(
+        default_factory=LendingCaps,
+        description="여신한도 — **a bank input**, from 은행법 제35조 and the "
+        "bank's internal limit system. Not the applicant's, and in no filing. "
+        "V-27 measures the request against these.",
+        # No V-code: the manuscript's L0 closes at V-18, and the cap formula is
+        # TBD-E12 — a policy input to V-27, not a variable of its own.
+        json_schema_extra={"code": "—", "path": "exposure.caps"},
     )

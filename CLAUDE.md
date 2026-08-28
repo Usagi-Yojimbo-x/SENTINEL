@@ -57,7 +57,7 @@ uv run pytest -q
 uv run pytest -q tests/test_utils.py::test_no_row_is_dropped   # single test
 ```
 
-**Expected baseline is `1 failed, 12 passed, 2 skipped, 2 xfailed`.** The failure
+**Expected baseline is `1 failed, 40 passed, 2 skipped, 2 xfailed`.** The failure
 is the known `table_to_md` continuation-table bug (a table spanning a PDF page
 break loses a data row); it does not affect DART XML filings, which read a real
 `<THEAD>`. Do not "fix" the 2 xfails casually — they are `xfail(strict=True)`,
@@ -77,8 +77,11 @@ kinds of claim:
 ```
 L0  CaseInput   ui/form.py -> Raw Files/CaseN/case_input.json
 L1  CreditCase  process()   — populated or explicitly None, never "skipped"
-L2  Derived     evaluate()  — nothing in it was collected
-L3  Rating      from the form — nothing in it was computed
+L2  Derived.fin        evaluate() — nothing in it was collected
+L3  Rating             from the form — nothing in it was computed
+L4  Derived.collateral V-26, reads an L0 appraisal × a bank policy ratio
+L4  Derived.limit      V-27, reads L0 caps − exposure − the request
+V-30 confidence.py   per-agent, computed from the finished contracts
 ```
 
 **The one structural rule:** processing does not import credit eval, and credit
@@ -129,6 +132,21 @@ fallback, live today only for Case1's 이앤케이 filing.
 - **`vat_gap` (V-24) is a `DerivedSeries`, not a `DerivedValue`** — its `value`
   is a `dict[fy, float]`. Formatting it like a scalar raises `TypeError`, so any
   loop over `DerivedFin` members must branch on the type.
+- **`Derived` has one sub-model per layer** — `fin` (L2), `collateral` and
+  `limit` (both L4).
+  `orchestrator.py` iterates `Derived.model_fields` rather than naming them,
+  because it previously read `derived.fin` alone and a new sub-model printed
+  **nothing, silently**. Keep it iterating.
+- **`recognition_ratio` and `exposure.caps` are bank policy, not applicant
+  input.** They ride on `case_input.json` like everything else on the form, but
+  carry `BANK_POLICY_SOURCE` (`form:case_input.json#bank_policy`), and the form
+  keeps them in their own sections away from 감정평가액 and the loan request. Do
+  not fold them together.
+- **Every abstention must set `DerivedValue.cause`.** `input` means an operand
+  did not arrive; `domain` means the data was sound and the answer is genuinely
+  undefined (자본잠식, no interest expense). V-30 reads it, and a new abstention
+  that forgets it is silently scored as a pipeline failure. See
+  `agents/confidence.py`.
 - **Paths never depend on cwd.** Every module resolves from `Path(__file__)`;
   `FileRecord.path` is stored relative to `REPO_ROOT` and must be rejoined
   before opening. Filenames are NFC-normalized on the way in, since macOS may

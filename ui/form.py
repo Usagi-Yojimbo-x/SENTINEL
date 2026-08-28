@@ -111,7 +111,9 @@ def blank() -> dict:
                 "as_of": date.today().isoformat()},
         "rating": {"grade": "7", "pd": 0.0, "contributing_factors": [],
                    "as_of": date.today().isoformat()},
-        "appraisals": [], "vat_revenue": [], "group_total": None,
+        "appraisals": [], "recognition_ratios": [],
+        "vat_revenue": [], "group_total": None,
+        "caps": {"single_borrower": None, "group": None},
     }
 
 
@@ -224,6 +226,22 @@ with st.form("case_input"):
             num_rows="dynamic", width="stretch", key="appraisals",
         )
 
+        # Its own section, deliberately not extra columns on the appraisal
+        # editor. An appraisal is what an appraiser measured about the asset; a
+        # recognition ratio is what the bank decided to lend against it. Two
+        # authorities, so the form keeps them visibly apart.
+        st.subheader("Collateral recognition (담보인정비율) — bank input")
+        st.caption(note(CaseInput, "recognition_ratios"))
+        recognition_ratios = st.data_editor(
+            data.get("recognition_ratios") or [{"kind": "부동산", "ratio": 0.0}],
+            num_rows="dynamic", width="stretch", key="ratios",
+            column_config={
+                "ratio": st.column_config.NumberColumn(
+                    "ratio", min_value=0.0, max_value=1.0, step=0.01, format="%.2f",
+                ),
+            },
+        )
+
         st.subheader("VAT-declared revenue (과세표준)")
         st.caption(note(CaseInput, "vat_revenue"))
         vat = st.data_editor(
@@ -238,6 +256,27 @@ with st.form("case_input"):
             step=1_000_000, disabled=not has_group,
         )
         st.caption(note(CaseInput, "group_total"))
+
+        # Two caps, so two number inputs rather than a data editor — the set is
+        # fixed by 은행법 제35조, not open-ended like 담보 종류.
+        st.subheader("Lending limits (여신한도) — bank input")
+        st.caption(note(CaseInput, "caps"))
+        has_sb = st.checkbox(
+            "Single-borrower cap known", value=data.get("caps", {}).get("single_borrower") is not None
+        )
+        single_borrower_cap = st.number_input(
+            "동일인 여신한도 (원)", min_value=0,
+            value=(data.get("caps", {}).get("single_borrower") or 0),
+            step=1_000_000_000, disabled=not has_sb,
+        )
+        has_grp = st.checkbox(
+            "Group cap known", value=data.get("caps", {}).get("group") is not None
+        )
+        group_cap = st.number_input(
+            "동일차주(계열) 여신한도 (원)", min_value=0,
+            value=(data.get("caps", {}).get("group") or 0),
+            step=1_000_000_000, disabled=not has_grp,
+        )
 
         st.subheader("CRS obligor rating")
         crs = get_args(CRS_GRADE)
@@ -283,8 +322,15 @@ if submitted:
             "as_of": rating_as_of.isoformat(),
         },
         "appraisals": [dict(row) for row in appraisals if row.get("kind")],
+        "recognition_ratios": [
+            dict(row) for row in recognition_ratios if row.get("kind")
+        ],
         "vat_revenue": [dict(row) for row in vat if row.get("fy")],
         "group_total": int(group_total) if has_group else None,
+        "caps": {
+            "single_borrower": int(single_borrower_cap) if has_sb else None,
+            "group": int(group_cap) if has_grp else None,
+        },
     }
 
     # Validate before writing. A form that would fail the pipeline must fail

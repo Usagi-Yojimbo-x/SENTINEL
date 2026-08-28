@@ -33,6 +33,7 @@ for.
 | `agents/utils.py` | pdfplumber extraction, markdown rendering, cache keys | no |
 | `agents/schema.py` | the three data contracts — `Extracted`, `CreditCase`, `Derived`, plus `Rating` | no |
 | `agents/processing_agent.py` | form + filing → `CreditCase`; reads 주석 with a model | **yes** |
+| `agents/confidence.py` | V-30 — per-agent confidence and INV-3 rationale | no |
 | `agents/ratios.py` | arithmetic over normalized line items; L2 variables | no |
 | `agents/credit_eval_agent.py` | `evaluate(CreditCase) -> Derived` | no |
 | `agents/orchestrator.py` | the only module that knows every stage | yes, via processing |
@@ -206,6 +207,83 @@ not derivable from the L2 variables** — mapping 부채비율 onto a grade here
 rebuild a model whose governance sits with the bank's credit risk function. The
 form carries the response; nothing in this repo derives a grade.
 
+### Collateral and limits (L4)
+
+| id | field | formula | returns null when |
+|---|---|---|---|
+| V-26 | `collateral.recognized_value` | Σ 감정평가액 × 담보인정비율, **summed over 종류** | a 종류 has an 감정평가액 but no ratio, a 감정평가액's 단위 does not scale, one 종류 carries conflicting 감정평가액, or the case has no collateral rows |
+| V-27 | `limit.headroom` | min over caps of (여신한도 − 기존 여신 − 계열 여신 − 신청금액) | neither 여신한도 is entered, `exposure.existing_total` is null, or an operand's 단위 does not scale |
+
+L4 rather than L2 because both read L0 inputs and a bank policy figure instead of
+the statements.
+
+**V-27 reports the binding cap, not a single limit.** R-31 reads a breach of
+either 동일인 한도 or 동일차주(계열) 한도, and a case can sit comfortably inside
+one while breaching the other, so the headline number is the minimum and
+`components` carries both. A negative headroom is returned **signed** rather than
+abstained — a breach is the result R-31 exists to read, and it orders correctly.
+That is the `interest_coverage` rule, not the `debt_ratio` one: nothing here is a
+denominator.
+
+Its two nulls are treated oppositely, and the asymmetry is the point. A null
+`exposure.existing_total` means `total_exposure` could not compute one, so V-27
+abstains rather than reading it as no debt. A blank `exposure.group_total` means
+there is no 계열 — the form says to leave it blank in that case — so it counts as
+zero. One is a gap, the other is a fact.
+
+**It sums by 종류, not by row.** The form supplies one 감정평가서 figure per
+class and `process` broadcasts it onto every row of that class — correctly, since
+each 부동산 row really is covered by the 부동산 appraisal. Summing row-wise would
+then count one appraisal once per row. Row count is not a count of assets in any
+case: the 주석 chain harvests the same pledge from more than one note (§13).
+Grouping by 종류 makes both problems unreachable rather than guarded against.
+
+`components` carries one entry per 종류 — its 감정평가액, its ratio, and what it
+contributed, or the reason it contributed nothing. It survives an abstention on
+purpose: a reader handed a bare null cannot tell a missing appraisal from a
+missing policy, and those have different fixes.
+
+A missing 감정평가액 excludes its 종류 and lets the rest total; a missing
+담보인정비율 abstains the whole figure. The asymmetry is deliberate — an absent
+appraisal is a fact about the case, while an absent ratio is a gap in policy, and
+treating it as zero would understate 담보인정가액 with nothing on the output
+saying why.
+
+### Confidence (V-30)
+
+| id | field | formula | returns null when |
+|---|---|---|---|
+| V-30 | `agents[i].confidence` | rule-check pass-rate × extraction quality, per agent | no statements to check, or no variable was derived |
+
+Computed in `agents/confidence.py` from a finished contract — `CreditCase` for
+the processing agent, `Derived` for credit eval — rather than by instrumenting
+either stage. That is what keeps the module free of LangChain, pdfplumber, and
+the DART client, so credit eval can import it without breaking §2.
+
+**Never a model's self-report.** The manuscript says "NOT LLM self-report
+alone", and nothing here asks a model how well it did. The factors are checks
+that can fail: the balance-sheet identities, which catch a *wrong* number rather
+than a missing one, and the share of the statement contract that came back
+populated.
+
+**A correct abstention is not low confidence.** `DerivedValue.cause` separates
+`input` (an operand did not arrive) from `domain` (the operands were sound and
+the answer is genuinely undefined). Case2 is the worked example: 에이유씨 is in
+자본잠식, so `debt_ratio` abstains, and that is the pipeline working. Counting it
+as a miss would read 5/6 = 0.83, fall under the manuscript's
+`confidence_min: 0.85`, and route a correct result to a human under R-53.
+Credit eval scores 1.00 on that case instead.
+
+A `skip` is excluded from the rule-check denominator rather than counted as a
+failure — §9 already establishes that a skipped identity is unevaluable, not
+false. 주석 coverage is recorded as evidence but is **not** a factor: a company
+can legitimately have no guarantees.
+
+INV-3 is enforced in `orchestrator.run`, which raises if an agent reports
+neither a confidence nor a reason, or a confidence with no rationale. That is
+the only place in the pipeline able to reject an output, which is what the
+invariant asks for.
+
 ## 5. Sourcing rules
 
 Five rules that were settled deliberately, each a constraint on future work
@@ -234,6 +312,14 @@ rather than a passing note:
   grade and the PD. They are entered on the form as the model returned them —
   nothing in this repo computes a grade from the ratios, because that would
   rebuild a model whose governance sits with the bank's credit risk function.
+- **A policy number says whose policy it is.** 담보인정비율 is neither read off
+  a document nor stated by the applicant — it is the bank's own 여신 정책, and it
+  arrives on the same `case_input.json` as everything the applicant says. The
+  filename therefore cannot separate them, so the source string does:
+  `BANK_POLICY_SOURCE` (`form:case_input.json#bank_policy`) rather than
+  `FORM_SOURCE`, recorded on `DerivedTotal.policy`. The form keeps 감정평가액 and
+  담보인정비율 in separate sections for the same reason: an appraiser measured
+  one, the bank decided the other.
 - **A typed number says it was typed.** Every `LineItem` the form supplies
   carries `source: form:case_input.json`. Provenance is the whole reason
   `LineItem` has four fields beyond its value, and a hand-entered figure must
@@ -315,6 +401,12 @@ rather than reading `LineItem.value` directly, because units vary per line
 
 ## 8. Correctness rules the code enforces
 
+- **A correct abstention is not low confidence.** A variable that declines to
+  answer because the data says so — 자본잠식, no interest expense, a
+  non-positive 과세표준 — is the pipeline working, and V-30 scores it as a
+  success. Only an abstention caused by a missing operand counts against an
+  agent. Without that split, confidence would fall precisely when the abstain-
+  never-guess rule was being honoured.
 - **Abstain, never guess.** "A null is a correct answer; an invented value is
   not" — in both extraction chains (`agents/agents_config.yml`).
 - **A number in parentheses is negative.** Dropping the sign breaks the
@@ -355,7 +447,7 @@ case.** `corp_grade: "AAA+"`, `ceo_grade: 1200`, `pd: 1.4`, `grade: "16"`, a
 negative 신청금액, a 0-month tenor, and an unlisted 자금용도 are each rejected by
 `CaseInput` — as a `literal_error` or a bounds error — rather than coerced.
 
-Current baseline: **1 failed, 12 passed, 2 skipped, 2 xfailed** — the failure is
+Current baseline: **1 failed, 40 passed, 2 skipped, 2 xfailed** — the failure is
 the known `table_to_md` continuation-table bug (a table spanning a PDF page
 break loses a data row), which does not affect DART XML filings since
 `dart_xml.table_md` reads the real `<THEAD>` instead.
@@ -473,6 +565,43 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   `policy/` supplies overlay rules and clause citations for a rationale, not
   the rating — that question is settled, and `agents/retrieval.py` stays parked
   on its own terms.
+- **V-30's extraction factor cannot tell an absent line from an unread one.**
+  It counts populated `LineItem`s over total fields, so a filer whose statements
+  genuinely omit a line is scored down for a correct reading. 에이유씨 prints
+  분양미수금 rather than 매출채권 and has no 유동성장기부채, so Case2 scores 0.92
+  while Case1 — read by a model out of a PDF — scores 1.00. The deterministic
+  ACODE path therefore rates *below* the LLM path, which is backwards. On the
+  XML path a null is reliable evidence of absence, since the ACODE simply is not
+  in the filing; on the PDF path it is ambiguous. Distinguishing them needs a
+  per-field "absent in source" signal that neither path emits today. This is the
+  same class of problem `DerivedValue.cause` solves for L2/L4 abstentions, and
+  it is unsolved for extraction.
+- **Whether 계열 여신 overlaps the borrower's own is pinned by a field
+  description, not enforced.** V-27 adds `exposure.existing_total` and
+  `exposure.group_total`, which double-counts if the group figure already
+  includes this borrower. The manuscript's own TBD-E07 leaves the definition
+  open ("which system defines 'same group'?"), and this repo's seeded data makes
+  the ambiguity visible — Case2's 계열 145bn sits *below* the borrower's own
+  146.4bn, which is only coherent under the excluding reading. `group_total`'s
+  description therefore states that it excludes the borrower, so the sum is
+  correct by construction. Nothing checks it: a figure entered on the other
+  convention overstates committed exposure and understates headroom, in the
+  conservative direction, silently. A real exposure-system client would settle
+  this at the source.
+- **담보인정비율 is per-case form input, where INV-4 wants versioned config.**
+  The manuscript is explicit — "All thresholds referenced by R-rules live in
+  versioned config (`policy_config.yaml`), never in code" — and TBD-E11 leaves
+  the ratio table unconfirmed by the banking expert. This build takes the ratios
+  on the form instead, marked as a bank input and stamped
+  `form:case_input.json#bank_policy` so they are never mistaken for the
+  applicant's numbers or the 감정평가서's. INV-4 is satisfied in letter, since
+  nothing is hardcoded, but not in spirit: two cases can apply different policy
+  to the same 종류 and nothing flags it, and there is no version to cite in an
+  audit. `policy_config.yaml` with a `confirmed` flag is the eventual home; the
+  form fields would then become its override rather than its source. The
+  same applies to `exposure.caps` (여신한도, TBD-E12), which arrives the same
+  way — a 동일인 한도 is a share of the *bank's* 자기자본 under 은행법 제35조,
+  so it belongs in versioned config beside the ratios, not on a case form.
 - **Bureau, 납세, 감정평가액, 계열 여신, 과세표준, and the CRS rating are all
   typed in.** They are not fetched from anywhere, and nothing validates them
   against reality — a form is only as good as the person filling it. Each is a

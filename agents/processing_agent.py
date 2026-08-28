@@ -402,9 +402,16 @@ def process(
     statements = merge_statements(reports)
     newest_fy = statements[0].fy if statements else None
 
-    # --- collateral: 주석 rows, form-supplied appraisals ----------------------
+    # --- collateral: 주석 rows, form-supplied appraisals and bank ratios -------
     # Collateral is a 당기말 fact, so only the newest filing's rows apply.
+    #
+    # Both joins key on 종류 and broadcast onto every row of that class, which is
+    # right for the ratio — 담보인정비율 is per-종류 by definition, so every
+    # 부동산 row really does take the 부동산 ratio — and a known trap for the
+    # appraisal, where one 감정평가서 figure lands on N rows. V-26 sums by 종류
+    # rather than by row for exactly that reason; see ratios.recognized_value.
     appraisals = {item.kind: item.value for item in form.appraisals}
+    ratios = {item.kind: item.ratio for item in form.recognition_ratios}
     collateral = [
         Collateral(
             **item.model_dump(),
@@ -413,6 +420,7 @@ def process(
                 if item.kind in appraisals
                 else None
             ),
+            recognition_ratio=ratios.get(item.kind),
         )
         for item in newest.collateral
     ]
@@ -428,6 +436,8 @@ def process(
             if form.group_total is not None
             else None
         ),
+        # Case-wide, so no join: a 여신한도 constrains the borrower, not a row.
+        caps=form.caps,
     )
 
     case = CreditCase(
