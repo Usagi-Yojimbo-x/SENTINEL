@@ -19,6 +19,10 @@ not re-spend.** Two consequences that shape day-to-day work here:
   the only copy of every paid extraction. Deleting or invalidating it costs real
   money to regenerate. `cache/llm/raw/` has 2 tracked entries; the rest is not
   recoverable from git.
+- `cache/llm/industry/` is the **second paid path** (2 entries, one per case),
+  and also gitignored — it quotes the filings verbatim. It holds the industry
+  (업종) screen's answers. Its key is built from the screen's own prompt and
+  `IndustryScreen`, so it can neither collide with nor invalidate `parsed/`.
 - The cache key is `sha256(file hash · model id · prompt text · schema JSON)`
   (`agents/utils.py`). **Editing a prompt in `agents/agents_config.yml` or a
   field on a cached schema (`Extracted`, `FilingNotes`) silently invalidates
@@ -46,7 +50,7 @@ uv run python -m agents.ratios           # legacy ratios over eval/runs (see bel
 
 # Bills only on a cache miss; currently all hits.
 uv run python -m agents.processing_agent # form + filing -> CreditCase
-uv run python -m agents.orchestrator     # + L2 derived + L3 rating
+uv run python -m agents.orchestrator     # + L2/L4 derived + L3 rating + 업종 screen
 uv run python -m agents.retrieval        # policy index (paid once; parked)
 ```
 
@@ -57,7 +61,7 @@ uv run pytest -q
 uv run pytest -q tests/test_utils.py::test_no_row_is_dropped   # single test
 ```
 
-**Expected baseline is `1 failed, 40 passed, 2 skipped, 2 xfailed`.** The failure
+**Expected baseline is `1 failed, 66 passed, 2 skipped, 2 xfailed`.** The failure
 is the known `table_to_md` continuation-table bug (a table spanning a PDF page
 break loses a data row); it does not affect DART XML filings, which read a real
 `<THEAD>`. Do not "fix" the 2 xfails casually — they are `xfail(strict=True)`,
@@ -82,6 +86,9 @@ L3  Rating             from the form — nothing in it was computed
 L4  Derived.collateral V-26, reads an L0 appraisal × a bank policy ratio
 L4  Derived.limit      V-27, reads L0 caps − exposure − the request
 V-30 confidence.py   per-agent, computed from the finished contracts
+
+case_handling.check_case   intake checks over L1: a free tenor cap, and the
+                           industry (업종) screen, which is a model call
 ```
 
 **The one structural rule:** processing does not import credit eval, and credit
@@ -108,6 +115,7 @@ filing then splits by representation, and that split is what stops the money:
 | filing XML, ACODE | `fin.statements`, exposure borrowings | free |
 | filing 주석, model | `collateral[]` rows, `guarantee` | **paid** |
 | PDF filing, model | the whole `Extracted` — fallback path only | **paid** |
+| 회사의 개요 + 업종코드, model | the industry (업종) screen's tier | **paid** |
 
 DART tags every statement row with a stable `ACODE` (자산총계 is
 `11500000010000` across FY2023/24/25 alike), so `agents/dart_financials.py`
@@ -144,9 +152,13 @@ fallback, live today only for Case1's 이앤케이 filing.
   not fold them together.
 - **Every abstention must set `DerivedValue.cause`.** `input` means an operand
   did not arrive; `domain` means the data was sound and the answer is genuinely
-  undefined (자본잠식, no interest expense). V-30 reads it, and a new abstention
-  that forgets it is silently scored as a pipeline failure. See
-  `agents/confidence.py`.
+  undefined (자본잠식, no interest expense). V-30 reads it — only `input` counts
+  against confidence — and a new abstention that forgets it is silently scored
+  as a pipeline failure. See `agents/confidence.py`.
+- **Every member of a `Derived` sub-model must be `DerivedValue`-shaped.** The
+  orchestrator print loop and `confidence.eval_confidence` both dump a layer and
+  index `value["reason"]` on each member, so a field that is anything else
+  raises there rather than at its definition.
 - **Paths never depend on cwd.** Every module resolves from `Path(__file__)`;
   `FileRecord.path` is stored relative to `REPO_ROOT` and must be rejoined
   before opening. Filenames are NFC-normalized on the way in, since macOS may
@@ -184,9 +196,15 @@ Do not "simplify" these — each is load-bearing and documented at its site:
 - `.env` supplies `DART_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`,
   `ANTHROPIC_API_KEY`, and the `LANGSMITH_*` set. Only key *names* belong in
   documentation or displayed output.
-- Korean domain terms are kept in the original in identifiers-adjacent prose and
-  in UI labels (parenthesised after the English): 과세표준 is not "revenue" and
-  설정금액 is not "value". The surrounding sentence is English.
+- **Every domain term is written `English (Korean)`, every time it appears** —
+  tax base (과세표준), appraised value (감정평가액), capital erosion (자본잠식),
+  registered amount (설정금액) — in prose, in comments, and in UI labels alike.
+  Neither half is safe alone. The English is a translation someone chose, and
+  choosing it silently loses the distinction the Korean makes: 과세표준 is not
+  "revenue" and 설정금액 is not "value". Bare Korean instead leaves the sentence
+  unreadable to a reviewer who does not read it, which is how a wrong field
+  mapping survives review. Identifiers stay ASCII; the pairing governs the text
+  around them.
 - Comments here explain *why a wrong-looking choice is right* — the refusals in
   `dart_financials.py`, the ordering in `merge_statements`, the raw-JSON read in
   `case_corp_name`. Match that register: state the failure the code is avoiding,

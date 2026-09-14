@@ -6,9 +6,9 @@ Two caps, and the answer is the binding one. Pure arithmetic over a hand-built
 
 import pytest
 
-from agents.ratios import limit_headroom
+from agents.ratios import limit_headroom, recognized_value
 from agents.schema import BANK_POLICY_SOURCE, LendingCaps
-from tests.cases import case, money
+from tests.cases import case, collateral, money
 
 # Case2's real figures, so the worked example matches the live pipeline.
 EXISTING = 146_378_527_514
@@ -65,7 +65,7 @@ def test_one_cap_entered_uses_that_cap():
 def test_no_caps_abstains_with_both_reasons():
     result = limit_headroom(loaded(LendingCaps()))
     assert result.value is None
-    assert "no evaluable 여신한도" in result.reason
+    assert "no evaluable lending limit (여신한도)" in result.reason
     assert len(result.components) == 2
     assert all(c.reason for c in result.components)
 
@@ -113,3 +113,39 @@ def test_caps_reject_a_negative_limit():
 
     with pytest.raises(ValidationError):
         LendingCaps(single_borrower=-1)
+
+
+
+def test_senior_liens_are_deducted_after_the_ratio():
+    """V-26 = 감정평가액 × 담보인정비율 − 선순위채권, in that order.
+
+    Order matters and the two readings differ by a lot. A 4.5bn asset at 0.7
+    behind a 1.5bn prior claim (선순위채권) recognizes 1.65bn this way and 2.1bn
+    the other — haircutting the lien alongside the asset would credit the bank
+    with collateral a senior lender is first in line for.
+    """
+    result = recognized_value(
+        case(collateral("부동산", money(4_500_000_000), 0.7,
+                        senior_liens=1_500_000_000))
+    )
+    assert result.value == pytest.approx(1_650_000_000.00)
+    assert result.components[0].senior_liens == 1_500_000_000
+
+
+def test_liens_larger_than_the_recognized_value_floor_at_zero():
+    """A type pledged behind bigger liens contributes nothing, never a negative.
+
+    A negative component would net against another type's collateral, and no
+    lien reaches across assets like that.
+    """
+    result = recognized_value(
+        case(collateral("부동산", money(1_000_000_000), 0.7,
+                        senior_liens=5_000_000_000))
+    )
+    assert result.value == pytest.approx(0.0)
+
+
+def test_no_lien_is_the_default_and_changes_nothing():
+    """The field defaults to zero, so every existing case keeps its answer."""
+    result = recognized_value(case(collateral("부동산", money(1_000_000_000), 0.7)))
+    assert result.value == pytest.approx(700_000_000.00)

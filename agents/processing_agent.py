@@ -6,16 +6,18 @@ processes what the form and DART give it and hands a `CreditCase` to credit eval
 
 Three sources, kept distinct because the difference matters downstream:
 
-- **The form** — application, bureau, 납세, 감정평가액, 계열 여신, 과세표준, and
-  the CRS rating. Everything whose real source is a system this project cannot
+- **The form** — application, bureau, tax status (납세), appraised value
+  (감정평가액), affiliate exposure (계열 여신), VAT tax base (과세표준), and the
+  CRS rating. Everything whose real source is a system this project cannot
   reach. Every number it supplies is stamped `source: form:case_input.json`.
-- **DART** — 기업개황 for `corp.*`, and the 감사보고서 itself, both keyed off the
-  company name the form carries. Free.
-- **The filing** — 재무상태표 and 손익계산서 read from their own ACODE tags, free
-  and deterministic; 주석 read by a model, because 담보 rows carry no account code
-  and `ceo_personal_guarantee` is a fact stated in a sentence.
+- **DART** — the company profile (기업개황) for `corp.*`, and the audit report
+  (감사보고서) itself, both keyed off the company name the form carries. Free.
+- **The filing** — the balance sheet (재무상태표) and income statement
+  (손익계산서) read from their own ACODE tags, free and deterministic; the notes
+  (주석) read by a model, because collateral (담보) rows carry no account code and
+  `ceo_personal_guarantee` is a fact stated in a sentence.
 
-The 주석 chain is the only thing here that bills.
+The notes (주석) chain is the only thing here that bills.
 """
 
 import json
@@ -43,15 +45,21 @@ from .dart_xml import blocks_to_md, parse_filing
 from .inventory import FileRecord, load_case_input, walk_inventory
 from .schema import (
     FORM_SOURCE,
+    BalanceSheet,
     CaseCorp,
+    CaseInput,
     CaseExposure,
     CaseFinancials,
+    CaseGuarantee,
     Collateral,
     CreditCase,
     Exposure,
     Extracted,
     FilingNotes,
+    Guarantee,
+    IncomeStatement,
     LineItem,
+    ManualYear,
     Rating,
     StatementSet,
     VatEntry,
@@ -60,6 +68,7 @@ from .schema import (
 from .utils import (
     load_config,
     extract_pdf_pages,
+    extract_pdf_text,
     extract_pdf_tables,
     entries_to_md,
     pages_to_md,
@@ -87,7 +96,7 @@ T = TypeVar("T", bound=BaseModel)
 # How many fiscal years the contract asks for.
 YEARS = 3
 
-# The borrowing lines that make up 기존 여신.
+# The borrowing lines that make up existing exposure (기존 여신).
 EXPOSURE_PARTS = (
     "short_term_borrowings",
     "long_term_borrowings",
@@ -104,7 +113,7 @@ def build_chain(config: dict, schema: type[T], templates_key: str = "templates")
         config: config dict holding `model` and the named template list
         schema: Pydantic model the chain must fill
         templates_key: which chain in the config to build — `templates` reads a
-            whole filing, `note_templates` reads only its 주석
+            whole filing, `note_templates` reads only its notes (주석)
     Returns:
         A runnable chain returning `schema`
     """
@@ -173,12 +182,13 @@ def extract_blocks(record: FileRecord, config: dict | None = None) -> tuple[str,
     return extract_from_pdf(record, config)
 
 
-# The 주석 section, with the spacing a filing prints it with collapsed out.
+# The notes (주석) section, with the spacing a filing prints it with collapsed
+# out.
 NOTE_SECTION = "주석"
 
 
 def note_blocks(record: FileRecord) -> tuple[str, str]:
-    """The 주석 blocks of a filing, and nothing else.
+    """The notes (주석) blocks of a filing, and nothing else.
 
     Sending the whole filing would put the statements in front of the model
     again — the numbers it is no longer asked for, and no longer paid to read.
@@ -194,12 +204,70 @@ def note_blocks(record: FileRecord) -> tuple[str, str]:
     return blocks_to_md(notes, record.name)
 
 
+# The section a filing states its line of business in. A 감사보고서 heads it
+# either way round and the numbering varies, so match on the words alone.
+PURPOSE_SECTION = re.compile(r"(?:회사의\s*개요|일반\s*사항)")
+
+# The sentence that actually names the business, so a whole section of
+# shareholder tables and paid-in capital does not go to the screen as "purpose".
+# Searched from just past the heading, never from the top of the document: a
+# 감사보고서 says 영위 in its accounting policies too, and the first hit in page
+# order is not the one that describes the company.
+PURPOSE_SENTENCE = re.compile(r"[^.。]*(?:영위|사업\s*목적)[^.。]*[.。]")
+
+
+def business_purpose(record: FileRecord) -> str | None:
+    """The filing's own statement of what the company does — free, no model.
+
+    This exists because DART's industry code (업종코드) is a registration record
+    rather than a description. 에이유씨 is registered 68211, residential property
+    management (주거용 부동산 관리업), and its own 회사의 개요 says 부동산개발 및
+    매매 — real-estate development, which is on the bank's watch list and which
+    the code does not mention. Screening the code alone would miss it.
+
+    Read straight out of the document, never from a model: the sentence is
+    printed in plain prose, and paying to be told what a regular expression can
+    already see would be the same mistake `dart_financials` refuses to make with
+    ACODE.
+
+    Returns None when the filing has no such sentence. That is a fact about the
+    filing, and `case_handling.screen_industry` reports it rather than guessing.
+    """
+    path = REPO_ROOT / record.path
+
+    if record.kind == "xml":
+        blocks = [
+            b.content for b in parse_filing(path)
+            if b.kind == "text" and PURPOSE_SECTION.search(b.locator)
+        ]
+        text = "\n".join(blocks)
+    else:
+        text = extract_pdf_text(path)
+
+    # Collapse the line breaks the document printed before matching. A PDF wraps
+    # this sentence across two or three lines, and a pattern that stopped at a
+    # newline would find nothing in Case1 while working perfectly on the XML.
+    # `confidence.industry_confidence` squashes whitespace on both sides before
+    # comparing, so normalizing here cannot fail an honest quote.
+    text = " ".join(text.split())
+
+    heading = PURPOSE_SECTION.search(text)
+    if heading is None:
+        return None
+    match = PURPOSE_SENTENCE.search(text, heading.end())
+    if match is None:
+        return None
+    return match.group(0).strip()
+
+
 def extract_filing_xml(record: FileRecord, config: dict | None = None) -> Extracted:
-    """Extract one DART XML filing: statements from ACODE, 주석 from a model.
+    """Extract one DART XML filing: statements from ACODE, notes (주석) from a
+    model.
 
     The split is the whole point. Every number a ratio divides comes out of the
-    filing's own account codes for free and cannot be misread; only 담보 and
-    우발채무, which DART tags with no code at all, still cost anything.
+    filing's own account codes for free and cannot be misread; only collateral
+    (담보) and contingent liabilities (우발채무), which DART tags with no code at
+    all, still cost anything.
     """
     config = config or load_config(CONFIG_PATH)
 
@@ -292,6 +360,44 @@ def _from_form(value: int, fy: int | None) -> LineItem:
     return LineItem(value=value, unit="원", source=FORM_SOURCE, page="-", fy=fy)
 
 
+def _guarantee(form: CaseInput, fy: int | None) -> CaseGuarantee | None:
+    """The application's guarantee letter (보증서) as a case-level guarantee.
+
+    One row, because a letter guarantees one thing. `total` repeats the amount
+    rather than being left null: `GuaranteeLetter.total` is the 합계 of the 주석
+    table, and a single-row table's 합계 is that row.
+
+    Returns None when no letter is attached, which is not the same as a letter
+    for zero — C-2026-000303 in the fixture set is an unverified letter whose
+    recognized value is 0, and that is a letter that exists.
+    """
+    letter = form.guarantee_letter
+    if letter is None:
+        return None
+
+    return CaseGuarantee(
+        guarantees=[
+            Guarantee(
+                provider=letter.issuer,
+                kind=letter.kind,
+                # The lender the guarantee runs to. Unknown here: the form names
+                # the issuer, and which bank the letter is made out to is on the
+                # 보증서 itself, which nothing reads.
+                beneficiary=None,
+                amount=_from_form(letter.amount, fy),
+            )
+        ],
+        total=_from_form(letter.amount, fy),
+        # Both are 주석 facts about the 대표이사, and a 보증기관 letter says
+        # nothing either way. False would assert there is no personal guarantee.
+        ceo_personal_guarantee=False,
+        ceo_collateral=False,
+        note=letter.letter_id,
+        letter_verified=letter.verified,
+        coverage_ratio=letter.coverage_ratio,
+    )
+
+
 def years_between(start: str, end: str) -> float:
     """Years elapsed between two YYYY-MM-DD dates, to two decimals."""
     delta = date.fromisoformat(end) - date.fromisoformat(start)
@@ -311,9 +417,11 @@ def vat_periods(entries: list[VatEntry], years: int = YEARS) -> list[VatPeriod]:
 def merge_statements(reports: list[Extracted], years: int = YEARS) -> list[StatementSet]:
     """Merge every filing's statements on `fy`, newest year first.
 
-    One 감사보고서 prints 당기 and 전기, so consecutive filings overlap by a year.
-    Filings are applied oldest first so a later one — a 정정, or next year's
-    report restating 전기 — supersedes the same year rather than being dropped.
+    One audit report (감사보고서) prints the current period (당기) and the prior
+    one (전기), so consecutive filings overlap by a year. Filings are applied
+    oldest first so a later one — an amendment (정정), or next year's report
+    restating the prior period — supersedes the same year rather than being
+    dropped.
     """
     by_fy: dict[int, StatementSet] = {}
     for report in sorted(reports, key=lambda r: r.filing_date):
@@ -324,10 +432,12 @@ def merge_statements(reports: list[Extracted], years: int = YEARS) -> list[State
 
 
 def total_exposure(exposure: Exposure) -> LineItem | None:
-    """기존 여신 총액, computed when the filing doesn't print one.
+    """Total existing exposure (기존 여신 총액), computed when the filing does
+    not print one.
 
-    No 감사보고서 prints a borrowings total, so `existing_total` arrives null and
-    is summed here — the way ratios.py computes rather than asks.
+    No audit report (감사보고서) prints a borrowings total, so `existing_total`
+    arrives null and is summed here — the way ratios.py computes rather than
+    asks.
     """
     if exposure.existing_total is not None:
         return exposure.existing_total
@@ -358,6 +468,108 @@ def total_exposure(exposure: Exposure) -> LineItem | None:
     )
 
 
+def from_no_filing(form: CaseInput, as_of: str) -> tuple[CreditCase, Rating]:
+    """Build a case from the form alone, for an applicant with no filing.
+
+    The ordinary path resolves `corp_name` against DART and reads the statements
+    off a 감사보고서's own ACODE tags. Neither exists for a fictional applicant or
+    a scenario fixture, so `CaseInput.no_filing` carries what they would have
+    supplied and this builds the same `CreditCase` from it.
+
+    Everything here is typed, so everything here goes through `_from_form`: the
+    resulting `LineItem`s name the form as their source and can never claim a
+    page of a document that was never read. That is the one rule this path must
+    not bend — a case assembled from a form and one assembled from a filing are
+    indistinguishable downstream, and provenance is what tells them apart.
+
+    Three things are structurally absent rather than missing. There is no
+    guarantee (지급보증): a 지급보증서 is a document, and there is none. There are
+    no 설정금액 on the collateral rows for the same reason — the form carries an
+    appraisal (감정평가액), not a registration. And the borrowing lines behind
+    V-17 are not broken out: the form states the total, so the parts it was
+    summed from are unknown rather than zero.
+    """
+    nf = form.no_filing
+    newest_fy = max((year.fy for year in nf.statements), default=None)
+
+    corp = CaseCorp(
+        corp_code=form.corp_code,
+        corp_name=form.corp_name,
+        reg_number=nf.reg_number,
+        industry_code=nf.industry_code,
+        years_in_business=nf.years_in_business,
+        business_purpose=nf.business_purpose,
+    )
+
+    def line(value: int | None, fy: int) -> LineItem | None:
+        return _from_form(value, fy) if value is not None else None
+
+    def block(model: type[T], year: ManualYear) -> T:
+        """One statement block with every line stated, most of them null.
+
+        `BalanceSheet` and `IncomeStatement` make every field required-but-
+        nullable on purpose — "populated or explicitly None, never skipped" — so
+        the absent lines have to be written out rather than defaulted. Built from
+        `model_fields` instead of listed by hand: a line added to either contract
+        then arrives here as an explicit None, which is the truth for a case with
+        no filing, rather than as a crash.
+        """
+        typed = year.model_dump()
+        return model(**{
+            name: line(typed.get(name), year.fy) for name in model.model_fields
+        })
+
+    statements = [
+        StatementSet(
+            fy=year.fy,
+            balance_sheet=block(BalanceSheet, year),
+            income_statement=block(IncomeStatement, year),
+        )
+        for year in sorted(nf.statements, key=lambda y: y.fy, reverse=True)
+    ]
+
+    # Straight from the form's own appraisal table, with no 주석 rows to join
+    # against. The recognition ratio (담보인정비율) joins on the collateral type
+    # (종류) exactly as it does on the filing path.
+    ratios = {item.kind: item.ratio for item in form.recognition_ratios}
+    collateral = [
+        Collateral(
+            kind=item.kind,
+            provider=None,
+            registered_amount=None,
+            note=None,
+            appraised_value=_from_form(item.value, newest_fy),
+            recognition_ratio=ratios.get(item.kind),
+            senior_liens=item.senior_liens,
+        )
+        for item in form.appraisals
+    ]
+
+    exposure = CaseExposure(
+        short_term_borrowings=None,
+        long_term_borrowings=None,
+        current_portion_ltd=None,
+        existing_total=line(nf.existing_total, newest_fy),
+        group_total=line(form.group_total, newest_fy),
+        caps=form.caps,
+    )
+
+    case = CreditCase(
+        as_of=as_of,
+        application=form.application,
+        corp=corp,
+        fin=CaseFinancials(
+            statements=statements, vat_revenue=vat_periods(form.vat_revenue)
+        ),
+        cb=form.cb,
+        tax=form.tax,
+        collateral=collateral,
+        guarantee=_guarantee(form, newest_fy),
+        exposure=exposure,
+    )
+    return case, form.rating
+
+
 def process(
     case_dir: Path, as_of: str | None = None, config: dict | None = None
 ) -> tuple[CreditCase, Rating]:
@@ -366,7 +578,8 @@ def process(
     Args:
         case_dir: folder holding case_input.json and the applicant's filings.
         as_of: evaluation date, YYYY-MM-DD. Defaults to the form's own.
-        config: optional config override, passed through to the 주석 chain.
+        config: optional config override, passed through to the notes (주석)
+            chain.
     Returns:
         (case, rating). The rating rides alongside rather than on the case: it
         is an L3 output of the bank's own model, and `CreditCase` is the L1 input
@@ -376,16 +589,17 @@ def process(
     form = load_case_input(case_dir)
     as_of = as_of or form.as_of
 
+    # Before DART is touched: with no company to resolve there is nothing to
+    # look up, and the lookup would fail on a fictional name rather than on
+    # anything informative.
+    if form.no_filing is not None:
+        return from_no_filing(form, as_of)
+
     # --- corp: DART, keyed off the name the form carries ----------------------
     # `resolve_corp` refuses to pick between several matches, so an ambiguous
     # name must be disambiguated on the form with an explicit corp_code.
     corp_code = form.corp_code or resolve_corp(form.corp_name).corp_code
     profile = fetch_company(corp_code)
-
-    corp = CaseCorp(
-        **profile.model_dump(),
-        years_in_business=years_between(profile.established_date, as_of),
-    )
 
     # --- the filing ----------------------------------------------------------
     records = [r for r in walk_inventory(case_dir) if r.type == "audit_report"]
@@ -397,20 +611,36 @@ def process(
     # costs more and makes a mix-up a prompt regression. Merging afterwards on
     # `fy` is Python, which is free and testable.
     reports = [extract_filing([record], config) for record in records]
-    newest = max(reports, key=lambda r: r.filing_date)
+    newest_index = max(range(len(reports)), key=lambda i: reports[i].filing_date)
+    newest = reports[newest_index]
+
+    # Only the newest filing's business purpose, for the same reason only its
+    # collateral rows apply: it is a statement about now. 에이유씨's FY2023 and
+    # FY2024 reports say 부동산매매 및 임대업 and its FY2025 one says 부동산개발
+    # 및 매매 — the company took up development, and an older filing would screen
+    # the business it used to be.
+    corp = CaseCorp(
+        **profile.model_dump(),
+        years_in_business=years_between(profile.established_date, as_of),
+        business_purpose=business_purpose(records[newest_index]),
+    )
 
     statements = merge_statements(reports)
     newest_fy = statements[0].fy if statements else None
 
-    # --- collateral: 주석 rows, form-supplied appraisals and bank ratios -------
-    # Collateral is a 당기말 fact, so only the newest filing's rows apply.
+    # --- collateral: notes (주석) rows, form appraisals and bank ratios -------
+    # Collateral is a period-end (당기말) fact, so only the newest filing's rows
+    # apply.
     #
-    # Both joins key on 종류 and broadcast onto every row of that class, which is
-    # right for the ratio — 담보인정비율 is per-종류 by definition, so every
-    # 부동산 row really does take the 부동산 ratio — and a known trap for the
-    # appraisal, where one 감정평가서 figure lands on N rows. V-26 sums by 종류
-    # rather than by row for exactly that reason; see ratios.recognized_value.
+    # Both joins key on the collateral type (종류) and broadcast onto every row
+    # of that class, which is right for the ratio — a recognition ratio
+    # (담보인정비율) is per-type by definition, so every real-estate (부동산) row
+    # really does take the real-estate ratio — and a known trap for the
+    # appraisal, where one appraisal report (감정평가서) figure lands on N rows.
+    # V-26 sums by type rather than by row for exactly that reason; see
+    # ratios.recognized_value.
     appraisals = {item.kind: item.value for item in form.appraisals}
+    liens = {item.kind: item.senior_liens for item in form.appraisals}
     ratios = {item.kind: item.ratio for item in form.recognition_ratios}
     collateral = [
         Collateral(
@@ -421,6 +651,7 @@ def process(
                 else None
             ),
             recognition_ratio=ratios.get(item.kind),
+            senior_liens=liens.get(item.kind, 0),
         )
         for item in newest.collateral
     ]
@@ -436,7 +667,8 @@ def process(
             if form.group_total is not None
             else None
         ),
-        # Case-wide, so no join: a 여신한도 constrains the borrower, not a row.
+        # Case-wide, so no join: a lending limit (여신한도) constrains the
+        # borrower, not a row.
         caps=form.caps,
     )
 
@@ -450,7 +682,20 @@ def process(
         cb=form.cb,
         tax=form.tax,
         collateral=collateral,
-        guarantee=newest.guarantees,
+        # A 보증서 on the application wins over the 주석's own guarantee note.
+        # They are not the same object and must not be summed: the note lists
+        # what the company already held at period end, the letter backs the loan
+        # being asked for, and adding them would double-count a guarantor that
+        # appears in both. Falling back to the note keeps the filing path
+        # unchanged for a case with no letter attached.
+        guarantee=(
+            _guarantee(form, newest_fy)
+            or (
+                CaseGuarantee.model_validate(newest.guarantees.model_dump())
+                if newest.guarantees is not None
+                else None
+            )
+        ),
         exposure=exposure,
     )
     return case, form.rating

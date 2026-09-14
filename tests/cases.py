@@ -31,11 +31,17 @@ def money(value: int, unit: str = "원", fy: int | None = 2025, source: str = "f
     return LineItem(value=value, unit=unit, source=source, page="-", fy=fy)
 
 
-def collateral(kind: str, appraised: LineItem | None, ratio: float | None) -> Collateral:
+def collateral(
+    kind: str,
+    appraised: LineItem | None,
+    ratio: float | None,
+    senior_liens: int = 0,
+) -> Collateral:
     """One collateral row. 설정금액 is absent — V-26 never reads it."""
     return Collateral(
         kind=kind, provider=None, registered_amount=None, note=None,
         appraised_value=appraised, recognition_ratio=ratio,
+        senior_liens=senior_liens,
     )
 
 
@@ -77,24 +83,31 @@ def statement(fy: int = 2025, **overrides) -> StatementSet:
 def case(
     *rows: Collateral,
     amount: int = 1,
+    purpose: str = "Facility",
+    tenor_months: int = 12,
     existing_total: LineItem | None = None,
     group_total: LineItem | None = None,
     caps: LendingCaps | None = None,
     statements: list[StatementSet] | None = None,
+    industry_code: str = "68211",
+    business_purpose: str | None = None,
 ) -> CreditCase:
     """A CreditCase carrying only what the derived variables under test read."""
     return CreditCase(
         as_of="2026-08-01",
-        application=Application(amount=amount, purpose="시설자금", tenor_months=12),
+        application=Application(
+            amount=amount, purpose=purpose, tenor_months=tenor_months
+        ),
         corp=CaseCorp(
             corp_code="00000000", corp_name="테스트", reg_number="000-00-00000",
-            industry_code="68211", established_date="2000-01-01", ceo="테스트",
-            address="서울", years_in_business=26.0,
+            industry_code=industry_code, established_date="2000-01-01",
+            ceo="테스트", address="서울", years_in_business=26.0,
+            business_purpose=business_purpose,
         ),
         fin=CaseFinancials(statements=statements or [], vat_revenue=[]),
         cb=CreditBureau(
             corp_grade="BBB", corp_delinquency=CLEAN,
-            ceo_grade=700, ceo_delinquency=CLEAN,
+            ceo_grade=6, ceo_delinquency=CLEAN,
         ),
         tax=TaxStatus(arrears_flag=False, arrears_amount=0, as_of="2026-08-01"),
         collateral=list(rows),

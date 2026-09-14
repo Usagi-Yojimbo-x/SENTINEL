@@ -1,15 +1,17 @@
-"""DART OpenAPI client — find and download 감사보고서 filings.
+"""DART OpenAPI client — find and download audit report (감사보고서) filings.
 
 Free: a DART key costs nothing and none of this is an LLM call, so unlike the
 extraction path there is no reason to cache against spend. The one thing worth
 caching is the corp-code table — 3.6 MB listing every company in Korea, needed
 before any other call because DART keys on its own 8-digit code, not on name or
-사업자등록번호.
+business registration number (사업자등록번호).
 
-The 재무정보 endpoints (`fnlttSinglAcnt` and friends) cover 상장법인 정기보고서
-only. Both companies in this project are 비상장 외부감사 대상, for which those
-return `013 조회된 데이타가 없습니다` — so the numbers have to come out of the
-document itself, which is what the intake agent is for.
+The financial-information (재무정보) endpoints (`fnlttSinglAcnt` and friends)
+cover periodic reports (정기보고서) from listed companies (상장법인) only. Both
+companies in this project are unlisted (비상장) but subject to external audit
+(외부감사 대상), for which those return `013 조회된 데이타가 없습니다` — so the
+numbers have to come out of the document itself, which is what the intake agent
+is for.
 """
 
 import io
@@ -39,8 +41,9 @@ FILING_CACHE_DIR = DART_CACHE_DIR / "filings"
 
 BASE = "https://opendart.fss.or.kr/api"
 
-# 공시유형 codes for `pblntf_ty`. F is where 감사보고서 is filed; the rest are
-# here so a caller can widen the search without going back to the docs.
+# Disclosure-type (공시유형) codes for `pblntf_ty`. F is where an audit report
+# (감사보고서) is filed; the rest are here so a caller can widen the search
+# without going back to the docs.
 PBLNTF_TY = {
     "A": "정기공시",
     "B": "주요사항보고",
@@ -68,7 +71,7 @@ class CorpRecord(BaseModel):
 
     corp_code: str  # the 8-digit key every other endpoint takes
     corp_name: str
-    stock_code: str | None  # blank for 비상장
+    stock_code: str | None  # blank for an unlisted (비상장) company
     modify_date: str
 
     @property
@@ -138,7 +141,8 @@ def find_corp(name: str, exact: bool = True) -> list[CorpRecord]:
     """Look up companies by name.
 
     Args:
-        name: 회사명 as registered with DART, without the 주식회사 prefix.
+        name: company name (회사명) as registered with DART, without the
+            주식회사 prefix.
         exact: match the whole name. Substring matching is noisy — "이앤케이"
             appears inside 39 other company names.
     Returns:
@@ -181,7 +185,8 @@ def resolve_corp(name: str) -> CorpRecord:
     """Find the one company matching a name, or refuse to guess.
 
     Args:
-        name: 회사명 as it appears on a filing, with or without 주식회사.
+        name: company name (회사명) as it appears on a filing, with or
+            without the 주식회사 prefix.
     Returns:
         The single matching CorpRecord.
     Raises:
@@ -209,7 +214,8 @@ def case_dir_for(corp_name: str) -> Path | None:
     CORPCODE.xml route to the same folder.
 
     Args:
-        corp_name: 회사명, with or without 법인격 affixes.
+        corp_name: company name (회사명), with or without legal-form (법인격)
+            affixes.
     Returns:
         The single case folder claiming that company, or None when none does.
     Raises:
@@ -249,10 +255,12 @@ def hyphenate_brn(bizr_no: str) -> str:
 
 
 def fetch_company(corp_code: str) -> CorpProfile:
-    """Look up one company's 기업개황.
+    """Look up one company's profile (기업개황).
 
-    This is where 사업자등록번호, 업종코드, and 설립일 come from — none of which
-    a 감사보고서 prints, and the 사업자등록증 carries no 업종코드 at all.
+    This is where the business registration number (사업자등록번호), industry
+    code (업종코드), and incorporation date (설립일) come from — none of which an
+    audit report (감사보고서) prints, and the business registration certificate
+    (사업자등록증) carries no industry code at all.
 
     Args:
         corp_code: the 8-digit DART code from `find_corp`.
@@ -290,7 +298,8 @@ def list_filings(
         bgn_de: search start, YYYYMMDD. The 3-month cap applies only when
             corp_code is omitted, so a multi-year range is fine here.
         end_de: search end, YYYYMMDD.
-        pblntf_ty: 공시유형, default F (외부감사관련) — where 감사보고서 lives.
+        pblntf_ty: disclosure type (공시유형), default F (외부감사관련) —
+            where an audit report (감사보고서) lives.
     Returns:
         Matching filings, newest first. Empty when DART reports 013.
     """
@@ -313,7 +322,7 @@ def download_filing(rcept_no: str, dest_dir: Path) -> list[Path]:
     the web viewer offers — inspect what lands before feeding it to intake.
 
     Args:
-        rcept_no: 접수번호 from `list_filings`.
+        rcept_no: receipt number (접수번호) from `list_filings`.
         dest_dir: folder to extract into; created if missing.
     Returns:
         Paths of the extracted files.
@@ -369,8 +378,9 @@ def fetch_filing_xml(filing: Filing, dest_dir: Path) -> Path:
 
     archive = zipfile.ZipFile(io.BytesIO(raw))
     members = archive.namelist()
-    # A 감사보고서 is one document. More than one member means this is some other
-    # filing shape, and picking the first would quietly extract the wrong thing.
+    # An audit report (감사보고서) is one document. More than one member means
+    # this is some other filing shape, and picking the first would quietly
+    # extract the wrong thing.
     if len(members) != 1:
         raise RuntimeError(f"expected one document in {filing.rcept_no}, got {members}")
 
@@ -392,15 +402,16 @@ def fetch_filings(
     for `walk_inventory` to classify.
 
     Args:
-        name: 회사명 as it appears on a filing.
+        name: company name (회사명) as it appears on a filing.
         dest_dir: case folder to download into. Defaults to the folder whose
             case_input.json claims this company, so a filing lands where
             `walk_inventory` will find it instead of in a side cache.
-        count: how many filings to take, newest first. Consecutive 감사보고서
-            overlap by a fiscal year, so N filings give up to N+1 years.
+        count: how many filings to take, newest first. Consecutive audit
+            reports (감사보고서) overlap by a fiscal year, so N filings give up
+            to N+1 years.
         bgn_de: search start, YYYYMMDD.
         end_de: search end, YYYYMMDD.
-        pblntf_ty: 공시유형, default F (외부감사관련).
+        pblntf_ty: disclosure type (공시유형), default F (외부감사관련).
     Returns:
         Paths of the downloaded XML files.
     """
@@ -424,7 +435,7 @@ def fetch_filings(
 
 
 if __name__ == "__main__":
-    # 에이유씨 is the multi-year case: six 감사보고서 filings, FY2020 onward.
+    # 에이유씨 is the multi-year case: six audit reports (감사보고서), FY2020 on.
     # 이앤케이 has only FY2025, so two fiscal years is its ceiling.
     for name in ("주식회사 에이유씨", "주식회사 이앤케이"):
         corp = resolve_corp(name)

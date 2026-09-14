@@ -4,5 +4,8 @@
       "Bash(uv run python -c ' *)",
       "Bash(.venv/bin/python *)"
     ]
+  },
+  "skillOverrides": {
+    "developing-with-streamlit": "off"
   }
 }

@@ -1,26 +1,28 @@
-"""재무제표 read straight out of a DART filing's own account codes — no model call.
+"""Financial statements (재무제표) read straight out of a DART filing's own
+account codes — no model call.
 
 DART tags every financial-statement row with `ACODE`, its own account key, and
-the codes are stable: 자산총계 is 11500000010000 in the FY2023, FY2024, and
-FY2025 filings alike. Anything a ratio divides can therefore be looked up rather
-than read, which removes both the cost and the failure mode of asking a model to
-recognise a Korean account label.
+the codes are stable: total assets (자산총계) is 11500000010000 in the FY2023,
+FY2024, and FY2025 filings alike. Anything a ratio divides can therefore be
+looked up rather than read, which removes both the cost and the failure mode of
+asking a model to recognise a Korean account label.
 
-What this does not read is 주석. Those tables carry the sentinel ACODE
-99999999999999 — 담보, 우발채무, and 지급보증 are prose, and `processing_agent`
-still sends them to a model. This module owns the numbers; the notes stay
-language.
+What this does not read is the notes (주석). Those tables carry the sentinel
+ACODE 99999999999999 — collateral (담보), contingent liabilities (우발채무), and
+payment guarantees (지급보증) are prose, and `processing_agent` still sends them
+to a model. This module owns the numbers; the notes stay language.
 
 Two things it refuses to infer:
 
-- **Which column is 당기.** Taken from the expanded `<THEAD>`, never from column
-  position. A COLSPAN of 2 over "제 33 (당) 기" means the fiscal year label sits
-  two columns wide, and reading position instead would put 전기's numbers in
-  당기's fiscal year.
-- **The filing date.** It comes from the 접수번호 in the filename, not from
-  `<SUMMARY>` — the FY2023 filing carries 20240701 in SUMMARY but was received
-  20240715, and merging filings sorts on this date, so a wrong one lets an
-  original supersede its own 정정.
+- **Which column is the current period (당기).** Taken from the expanded
+  `<THEAD>`, never from column position. A COLSPAN of 2 over "제 33 (당) 기"
+  means the fiscal year label sits two columns wide, and reading position
+  instead would put the prior period's (전기) numbers in the current period's
+  fiscal year.
+- **The filing date.** It comes from the receipt number (접수번호) in the
+  filename, not from `<SUMMARY>` — the FY2023 filing carries 20240701 in SUMMARY
+  but was received 20240715, and merging filings sorts on this date, so a wrong
+  one lets an original supersede its own amendment (정정).
 """
 
 import re
@@ -36,8 +38,9 @@ from .schema import BalanceSheet, Exposure, Financials, IncomeStatement, LineIte
 BALANCE_SHEET = "재무상태표"
 INCOME_STATEMENT = "손익계산서"
 
-# DART's "this row has no account code" sentinel — company-invented lines such as
-# 분양공사매출원가 carry it, and it must never match a field.
+# DART's "this row has no account code" sentinel — company-invented lines such
+# as 분양공사매출원가 (cost of sales on pre-sold construction) carry it, and it
+# must never match a field.
 NO_ACODE = "99999999999999"
 
 # field -> ACODE, per statement. Observed identical across three filing years.
@@ -70,19 +73,21 @@ LONG_TERM_BORROWINGS_ACODE = "11621000010000"  # 장기차입금
 
 # Fields no filing read so far has printed, so no ACODE has been observed for
 # them. Matched on the label instead — but only within the statement table the
-# field belongs to, never across the document: 매입채무 also appears in the
-# 현금흐름표 as 매입채무의증가(감소), and a document-wide label scan picks that
-# cash-flow movement up as if it were a balance.
+# field belongs to, never across the document: trade payables (매입채무) also
+# appears in the cash-flow statement (현금흐름표) as 매입채무의증가(감소), its
+# period movement, and a document-wide label scan picks that up as a balance.
 LABEL_FALLBACKS = {
     "trade_receivables": re.compile(r"매출채권"),
     "current_portion_ltd": re.compile(r"유동성장기"),
 }
 
-# "제 33 기 2025년 12월 31일 현재" — the 기수 and the calendar year it closed in.
+# "제 33 기 2025년 12월 31일 현재" — the period number (기수) and the calendar
+# year it closed in.
 PERIOD_YEAR = re.compile(r"제\s*(\d+)\s*\(?[당전]?\)?\s*기[^0-9]{0,12}(\d{4})\s*년")
-# A column header naming a 기수: "제 33 (당) 기".
+# A column header naming a period number (기수): "제 33 (당) 기".
 PERIOD_HEADER = re.compile(r"제\s*(\d+)\s*\(?[당전]?\)?\s*기")
-# 접수번호 as `dart.filing_filename` writes it: 14 digits, YYYYMMDD + sequence.
+# The receipt number (접수번호) as `dart.filing_filename` writes it: 14 digits,
+# YYYYMMDD + sequence.
 RCEPT_NO = re.compile(r"(\d{14})(?:\D|$)")
 
 
@@ -99,8 +104,9 @@ class FilingFacts:
 def parse_amount(text: str) -> int | None:
     """One statement cell as an integer 원 amount, or None when it holds no number.
 
-    A number in parentheses is negative. Dropping that sign breaks 자산 = 부채 +
-    자본, and a 당기순손실 read as a profit inverts every downstream judgement.
+    A number in parentheses is negative. Dropping that sign breaks assets =
+    liabilities + equity (자산 = 부채 + 자본), and a net loss (당기순손실) read as
+    a profit inverts every downstream judgement.
     """
     cleaned = text.strip().replace(",", "").replace("△", "-").replace("▲", "-")
     if not cleaned or cleaned in ("-", "–", "—"):
@@ -119,10 +125,12 @@ def parse_amount(text: str) -> int | None:
 
 
 def filing_date_from_name(path: Path) -> str:
-    """The 접수일 out of the 접수번호 in a filing's filename, as YYYY-MM-DD.
+    """The receipt date (접수일) out of the receipt number (접수번호) in a
+    filing's filename, as YYYY-MM-DD.
 
-    Raises when the name carries no 접수번호: `merge_statements` orders filings
-    by this date so a 정정 supersedes its original, and a guessed date would
+    Raises when the name carries no receipt number: `merge_statements` orders
+    filings by this date so an amendment (정정) supersedes its original, and a
+    guessed date would
     silently reverse that.
     """
     match = RCEPT_NO.search(path.stem)
@@ -178,7 +186,7 @@ def _fiscal_years(tables: list[tuple[str, ET.Element]]) -> dict[str, int]:
 
 
 def _unit(tables: list[tuple[str, ET.Element]]) -> str | None:
-    """The 단위 the statement declares, e.g. 원 from "(단위 : 원)"."""
+    """The unit (단위) the statement declares, e.g. 원 from "(단위 : 원)"."""
     for _, table in tables:
         match = UNIT_IN_TEXT.search(text_of(table))
         if match:
@@ -273,7 +281,8 @@ def _read_section(
                 if fy is None or value is None:
                     continue
                 # First writer wins: a statement lists each account once, and a
-                # later 주석 table repeating the label must not overwrite it.
+                # later notes (주석) table repeating the label must not
+                # overwrite it.
                 out.setdefault(fy, {}).setdefault(
                     field, LineItem(value=value, unit="원", source="", page=locator, fy=fy)
                 )
@@ -282,13 +291,13 @@ def _read_section(
 
 
 def read_filing(path: Path) -> FilingFacts:
-    """Read one DART 감사보고서 XML's statements without calling a model.
+    """Read one DART audit report (감사보고서) XML's statements — no model call.
 
     Args:
         path: the XML written by `dart.fetch_filing_xml`.
     Returns:
         FilingFacts — corp_name, filing_date, both statements per fiscal year,
-        and the borrowing lines that make up 기존 여신.
+        and the borrowing lines that make up existing exposure (기존 여신).
     """
     root = ET.parse(path).getroot()
     tables = _statement_tables(root)
@@ -328,13 +337,15 @@ def read_filing(path: Path) -> FilingFacts:
             )
         )
 
-    # Exposure is a 당기말 fact, so it comes from the newest fiscal year only.
+    # Exposure is a period-end (당기말) fact, so it comes from the newest
+    # fiscal year only.
     newest = stamp(balance.get(max(balance), {}), bs_unit) if balance else {}
     exposure = Exposure(
         short_term_borrowings=newest.get("short_term_borrowings"),
         long_term_borrowings=newest.get("long_term_borrowings"),
         current_portion_ltd=newest.get("current_portion_ltd"),
-        # No 감사보고서 prints a borrowings total; `case.total_exposure` sums it.
+        # No audit report (감사보고서) prints a borrowings total;
+        # `case.total_exposure` sums it.
         existing_total=None,
     )
 

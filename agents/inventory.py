@@ -94,12 +94,13 @@ def load_case_input(case_dir: Path) -> CaseInput:
 
 
 def case_corp_name(case_dir: Path) -> str | None:
-    """The 회사명 whose documents belong in this case folder.
+    """The company name (회사명) whose documents belong in this case folder.
 
     Read as a raw JSON key rather than through `load_case_input`, deliberately:
     routing a download must work against a half-filled form. Requiring a valid
     `CaseInput` here would mean a filing could not be fetched until every
-    unrelated field — bureau grades, 감정평가액 — had already been entered.
+    unrelated field — bureau grades, appraised value (감정평가액) — had already
+    been entered.
 
     Returns None when the folder has no form or the form names no company: an
     unrouted folder is a fact to report, not an error to raise here.
@@ -134,7 +135,8 @@ def classify_file(file: FileRecord) -> DOC_TYPE:
         return "audit_report"
     if "사업자등록증" in text or "business_registration" in text:
         return "business_registration"
-    # 과세표준증명 covers both 부가가치세과세표준증명원 and the 증명서 wording.
+    # The VAT tax-base certificate (과세표준증명) is filed under two names:
+    # 부가가치세과세표준증명원 and the shorter 증명서 wording. Match the stem.
     if "과세표준증명" in text or "vat_revenue" in text:
         return "vat_revenue"
     return "unknown"

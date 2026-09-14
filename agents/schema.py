@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 # Korean filings print dates as "2026 년 7 월 20 일". Without an explicit format
 # the model echoes whatever the page shows, so the same document yields ISO one
-# run and 2026년 7월 20일 the next. Every date field pins the format.
+# run and the Korean form the next. Every date field pins the format.
 DATE_FORMAT = "Date in YYYY-MM-DD format, e.g. 2026-07-20."
 
 
@@ -149,7 +149,7 @@ class FilingNotes(BaseModel):
 
 
 class VatPeriod(BaseModel):
-    """One 과세기간's declared revenue."""
+    """One tax period's (과세기간) declared revenue."""
 
     fy: int  # 제1기 and 제2기 of one year share an fy; callers sum on it
     revenue: LineItem  # 과세표준
@@ -160,7 +160,16 @@ class VatPeriod(BaseModel):
 # NICE, which are commercial APIs behind corporate contracts. Both are mocked so
 # the pipeline runs end to end, but the shapes are what the real sources return.
 
-PURPOSE = Literal["운전자금", "시설자금", "창업자금", "대환"]
+# One value per tenor cap (`case_handling.TENOR_MAX_MONTHS`). Working capital
+# splits because its two repayment structures carry different maximum tenors: a
+# revolver is re-underwritten annually, an amortising term loan pays itself
+# down. Folding them into one value would leave a 24-month request unjudgeable —
+# inside one bound and twice the other.
+PURPOSE = Literal[
+    "Working Capital Revolving",
+    "Working Capital Amortising",
+    "Facility",
+]
 
 # policy/NICE디앤비_기업신용등급체계.pdf: AAA down to D, with ± notches applied
 # to the six grades AA through CCC only.
@@ -178,6 +187,18 @@ CORP_GRADE = Literal[
 ]
 
 
+# How the loan is secured. Distinct from `PURPOSE`, which is what the money is
+# for: a facility loan can be secured or guaranteed, and a working-capital line
+# can be either too. Nothing reads this yet — the diagram makes it a stage-4
+# input, where a guarantee and a mortgage back a very different advance rate.
+LOAN_TYPE = Literal["unsecured", "collateral", "guarantee"]
+
+# Whether this is new money or a renewal of a line the bank already carries.
+# A rollover re-underwrites an existing facility rather than adding to exposure,
+# so the two are not the same request even at identical amounts.
+REQUEST_TYPE = Literal["new", "rollover"]
+
+
 class Application(BaseModel):
     """The loan request. Applicant-supplied, not extracted from any document."""
 
@@ -187,7 +208,9 @@ class Application(BaseModel):
         json_schema_extra={"code": "V-01", "path": "application.amount"},
     )
     purpose: PURPOSE = Field(
-        description="Purpose of the facility (자금용도). One of 운전자금, 시설자금, 창업자금, 대환.",
+        description="Loan purpose (자금용도). Working Capital Revolving "
+        "(운전자금 한도대출), Working Capital Amortising (운전자금 분할상환), or "
+        "Facility (시설자금). Each carries its own maximum tenor.",
         json_schema_extra={"code": "V-02", "path": "application.purpose"},
     )
     tenor_months: int = Field(
@@ -195,15 +218,35 @@ class Application(BaseModel):
         description="Facility tenor, in months. 36 means three years.",
         json_schema_extra={"code": "V-03", "path": "application.tenor_months"},
     )
+    # No V-code on either: the manuscript's L0 closes at V-18 and names neither.
+    # Both are recorded because the bank's own stage diagram takes them as
+    # inputs, and because a field the form collects but the schema drops is a
+    # fact silently lost at intake.
+    loan_type: LOAN_TYPE | None = Field(
+        default=None,
+        description="How the loan is secured — unsecured (무담보), collateral "
+        "(담보), or guarantee (보증). Not the same as the purpose (자금용도): "
+        "what the money is for and what backs it are independent.",
+        json_schema_extra={"code": "—", "path": "application.loan_type"},
+    )
+    request_type: REQUEST_TYPE | None = Field(
+        default=None,
+        description="New money (신규) or a renewal of an existing line "
+        "(기한연장). A rollover re-underwrites a facility the bank already "
+        "carries rather than adding to exposure.",
+        json_schema_extra={"code": "—", "path": "application.request_type"},
+    )
 
 
 class Delinquency(BaseModel):
     """One subject's delinquency record.
 
-    Both fields are here because published criteria read both. Default is 90일
-    이상 연체 (이크레더블 p1) / 3개월 연체 under 바젤2 포괄정의 (NICE디앤비 p8),
-    and 이크레더블 p11 grades 연체 by amount crossed with duration —
-    소액단기 (15백만원 미만 & 3개월 미만), 소액장기, 고액 (15백만원 이상).
+    Both fields are here because published criteria read both. Default is
+    delinquency (연체) of 90 days or more (이크레더블 p1), or 3 months under the
+    Basel II comprehensive definition (바젤2 포괄정의, NICE디앤비 p8), and
+    이크레더블 p11 grades delinquency by amount crossed with duration: small
+    short-term (소액단기, under 15백만원 and under 3 months), small long-term
+    (소액장기), and large (고액, 15백만원 or more).
     """
 
     is_delinquent: bool = Field(
@@ -234,12 +277,22 @@ class CreditBureau(BaseModel):
         description="The company's own delinquency record.",
         json_schema_extra={"code": "V-10", "path": "cb.corp_delinquency"},
     )
+    # The 1–10 등급 scale, not the 개인신용평점 that replaced it. NICE retired
+    # 신용등급 for individuals in 2021 and the score is what a bureau returns
+    # today — but the fixture set the pipeline is built against states grades,
+    # and a contract that disagrees with its own test data is worse than one
+    # using an older vocabulary. Converting on the way in would put the mapping
+    # somewhere nobody looks; stating the scale here keeps it visible.
+    #
+    # Note the direction: **lower is better**, the opposite of `corp_grade`'s
+    # letters and of the score this replaced. A 3 is good credit and an 8 is bad,
+    # so any threshold on this field reads `>=`, never `<=`.
     ceo_grade: int = Field(
         ge=1,
-        le=1000,
-        description="The CEO's NICE personal credit score (개인신용평점), 1–1000. "
-        "Higher is better — this is "
-        "the score, not the retired 1–10 등급 scale.",
+        le=10,
+        description="The CEO's personal credit grade (개인신용등급), 1–10. "
+        "**Lower is better** — 1 is the best grade and 10 the worst, the reverse "
+        "of a 개인신용평점. Not the 1–1000 score.",
         json_schema_extra={"code": "V-11", "path": "cb.ceo_grade"},
     )
     ceo_delinquency: Delinquency = Field(
@@ -250,15 +303,17 @@ class CreditBureau(BaseModel):
 
 
 class TaxStatus(BaseModel):
-    """국세·지방세 납세 상태 — mocked.
+    """National and local tax payment status (국세·지방세 납세 상태) — mocked.
 
-    The real source is a 납세증명서 (국세) and a 지방세납세증명서, which the
-    applicant requests from 홈택스 / 위택스. Neither filing carries any arrears
-    information: 법인세비용 in the 주석 is an expense line, not a payment status.
+    The real source is a national-tax clearance certificate (납세증명서) and a
+    local-tax one (지방세납세증명서), which the applicant requests from Hometax
+    (홈택스) and Wetax (위택스). Neither filing carries any arrears information:
+    income-tax expense (법인세비용) in the notes (주석) is an expense line, not a
+    payment status.
     """
 
     arrears_flag: bool = Field(
-        description="Whether the company is in arrears (체납), from the 납세증명서. "
+        description="Whether the company is in arrears (체납), from the tax clearance certificate (납세증명서). "
         "A company with no 증명서 is "
         "unknown, not compliant — do not default this to false.",
         json_schema_extra={"code": "V-13", "path": "tax.arrears_flag"},
@@ -272,11 +327,12 @@ class TaxStatus(BaseModel):
 
 
 class LendingCaps(BaseModel):
-    """여신한도 — the bank's lending limits, not the borrower's numbers.
+    """Lending limits (여신한도) — the bank's, not the borrower's numbers.
 
-    A cap is a share of the *bank's* 자기자본 (은행법 제35조 동일인 여신한도), so
-    it appears in no 감사보고서 and the applicant does not know it. Entered on
-    the form like 담보인정비율 and stamped `BANK_POLICY_SOURCE` for the same
+    A cap is a share of the *bank's* equity capital (자기자본) — the
+    single-borrower limit of 은행법 제35조 — so it appears in no audit report
+    (감사보고서) and the applicant does not know it. Entered on the form like the
+    recognition ratio (담보인정비율) and stamped `BANK_POLICY_SOURCE` for the same
     reason: it is policy, not a fact about this borrower.
 
     Both are optional. A cap left blank abstains its own headroom rather than
@@ -310,18 +366,26 @@ class LendingCaps(BaseModel):
 class CorpProfile(BaseModel):
     """기업개황 — DART's own record of a company. Free, and not an LLM call."""
 
-    corp_code: str  # DART's 8-digit key
+    # Every field but `corp_name` is nullable because DART may not have run at
+    # all: a case carrying `CaseInput.no_filing` has no company to resolve, and
+    # these are precisely the values 기업개황 would have supplied. On the ordinary
+    # path DART fills all of them, so None here reads as "not looked up", never
+    # as "looked up and empty". Nothing downstream of `CreditCase` reads
+    # `corp_code`, `ceo`, `address`, or `established_date` — `years_in_business`
+    # is stored instead, so the date is not needed twice.
+    corp_code: str | None = None  # DART's 8-digit key
     corp_name: str
-    reg_number: str  # 사업자등록번호, hyphenated
-    # DART's 업종코드, verbatim. Its docs name no taxonomy and state no length,
-    # and the width really does vary: 삼성전자 is "264", 이앤케이 "46315". The
-    # codes nest like KSIC (26 → 264, 46 → 463 → 46315), so a rule keyed on 업종
-    # must compare a prefix — matching a whole string against a 5-digit table
+    reg_number: str | None = None  # 사업자등록번호, hyphenated
+    # DART's industry code (업종코드), verbatim. Its docs name no taxonomy and
+    # state no length, and the width really does vary: 삼성전자 is "264", 이앤케이
+    # "46315". The codes nest like KSIC (26 → 264, 46 → 463 → 46315), so a rule
+    # keyed on an industry (업종) must compare a prefix — matching a whole
+    # string against a 5-digit table
     # would silently miss every 3-digit company.
-    industry_code: str
-    established_date: str = Field(description=DATE_FORMAT)  # 설립일
-    ceo: str
-    address: str
+    industry_code: str | None = None
+    established_date: str | None = Field(default=None, description=DATE_FORMAT)  # 설립일
+    ceo: str | None = None
+    address: str | None = None
 
 
 class CaseCorp(CorpProfile):
@@ -332,32 +396,84 @@ class CaseCorp(CorpProfile):
     `CreditCase.as_of` is the date it was measured from.
     """
 
-    years_in_business: float
+    # Nullable for the same reason as its parent's fields: with no DART 설립일
+    # there is nothing to measure from, and 0.0 would assert a company founded
+    # today. V-06 abstains rather than guessing.
+    years_in_business: float | None = None
+    # The general-information section (일반사항 / 회사의 개요) of the filing,
+    # verbatim — the sentence in which a company states what it actually does.
+    # Carried on the case rather than re-read from the document so a saved
+    # `CreditCase` can be re-screened without opening a filing, and so
+    # `IndustryScreen.evidence` has something to be checked against.
+    #
+    # It is here because the industry code (업종코드) above is a registration
+    # record and not a description: 에이유씨 is registered 68211, residential
+    # property management (주거용 부동산 관리업), and its own filing says
+    # 부동산개발 및 매매. The code is not wrong about 1993; it is wrong about the
+    # borrower. None means no filing stated a purpose.
+    business_purpose: str | None = None
 
 
 class Collateral(CollateralItem):
     """A collateral row on the case: what the filing printed, plus an appraisal.
 
-    Three authorities meet on one row. `registered_amount` is 설정금액, which the
-    filing prints; `appraised_value` is 감정평가액, which an appraiser measured;
-    `recognition_ratio` is 담보인정비율, which the bank decided. Only the first
-    came out of a document.
+    Three authorities meet on one row. `registered_amount` is the registered
+    amount (설정금액), which the filing prints; `appraised_value` is the
+    appraised value (감정평가액), which an appraiser measured;
+    `recognition_ratio` is the recognition ratio (담보인정비율), which the bank
+    decided. Only the first came out of a document.
     """
 
     appraised_value: LineItem | None  # 감정평가액 — MOCKED, no document source
-    # 담보인정비율 — the bank's 여신 정책, not a fact about the asset, so it is a
-    # bare fraction rather than a LineItem: no document states it and there is no
-    # page to cite. V-26 reads it; `DerivedTotal.policy` records where it came
-    # from. None means the bank entered no ratio for this 종류, which abstains
+    # The recognition ratio (담보인정비율) — the bank's lending policy (여신
+    # 정책), not a fact about the asset, so it is a bare fraction rather than a
+    # LineItem: no document states it and there is no page to cite. V-26 reads
+    # it; `DerivedTotal.policy` records where it came from. None means the bank
+    # entered no ratio for this collateral type (종류), which abstains
     # V-26 rather than contributing zero.
     recognition_ratio: float | None = None
+    # Prior claims (선순위채권) on this class of asset — from the form, like the
+    # appraisal it is deducted from. Not on `CollateralItem`: a filing's 주석
+    # prints 설정금액, never a lien ranking, so there is nothing to extract.
+    senior_liens: int = 0
+
+
+class CaseGuarantee(GuaranteeLetter):
+    """A guarantee on the case, with the two facts a 보증서 carries and a 주석 does not.
+
+    `GuaranteeLetter` is what the notes (주석) chain reads out of a filing: the
+    guarantees a company already has. These two belong to the 보증서 attached to
+    *this* application — a 신용보증기금 or 기술보증기금 letter backing the loan
+    being applied for.
+
+    A subclass rather than two more fields on the parent, and the reason is
+    money: `GuaranteeLetter` is inside `Extracted` and `FilingNotes`, so its JSON
+    schema is part of the cache key (`agents/utils.py`). Adding a field there
+    would invalidate every paid extraction on disk. Same pattern, same reason, as
+    `Collateral` over `CollateralItem` and `CaseExposure` over `Exposure`.
+    """
+
+    letter_verified: bool | None = Field(
+        default=None,
+        description="Whether the guarantee letter (보증서) has been confirmed "
+        "with its issuer. None means nobody checked — not that it failed. "
+        "Stage 1 verification owns this; nothing sets it yet.",
+    )
+    coverage_ratio: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Share of the requested amount the guarantee covers "
+        "(보증비율), as a fraction — 0.85 for an 85% 신용보증기금 letter.",
+    )
 
 
 class CaseFinancials(BaseModel):
-    """fin.* — statements merged across filings, plus 부가세 신고매출."""
+    """fin.* — statements merged across filings, plus declared VAT revenue
+    (부가세 신고매출)."""
 
     statements: list[StatementSet]  # newest fy first, up to 3
-    vat_revenue: list[VatPeriod]  # empty until a 과세표준증명원 exists
+    vat_revenue: list[VatPeriod]  # empty until a VAT certificate (과세표준증명원) exists
 
     def by_fy(self) -> dict[int, StatementSet]:
         return {s.fy: s for s in self.statements}
@@ -367,7 +483,7 @@ class CaseExposure(Exposure):
     """Exposure with the group figure a single filing can't establish alone."""
 
     group_total: LineItem | None  # 계열 여신, excluding this borrower — MOCKED
-    # 여신한도 — the bank's limits, not this borrower's exposure. Bare ints
+    # Lending limits (여신한도) — the bank's, not this borrower's exposure. Ints
     # rather than LineItems for the same reason `Collateral.recognition_ratio`
     # is a bare float: no document states them and there is no page to cite.
     caps: LendingCaps = Field(default_factory=lambda: LendingCaps())
@@ -387,8 +503,47 @@ class CreditCase(BaseModel):
     cb: CreditBureau
     tax: TaxStatus
     collateral: list[Collateral]
-    guarantee: GuaranteeLetter | None
+    guarantee: CaseGuarantee | None
     exposure: CaseExposure
+
+
+# --- The industry screen: judged, not collected and not computed --------------
+# The bank's restricted and watch lists are the one policy in this repo that a
+# table cannot express. Most of what they name is not a sector: "unlicensed"
+# lending is a licence, "speculative" acquisition is an intent, and a
+# "sanctioned entity" is an identity — none of the three is a KSIC code, and a
+# keyword list for them would either miss every case or fire on every licensed
+# lender. So the lists live in a prompt (`agents/industry_config.yml`) and a
+# model reads them against what the filing says the company does.
+
+INDUSTRY_TIER = Literal["restricted", "watch", "clear"]
+
+
+class IndustryScreen(BaseModel):
+    """One judgement of an applicant's industry (업종) against the bank's lists.
+
+    `evidence` is a span copied out of the text the model was given, not a
+    summary of it, and that is the whole design. A quote either appears in the
+    source or it does not, so `confidence.industry_confidence` can check the
+    judgement without asking the model how sure it was — which INV-3 forbids
+    ("NOT LLM self-report alone"). A screen nobody can check is a screen that
+    cannot be caught being wrong.
+
+    No `confidence` field, for the same reason `Rating` has none: it would be a
+    model's self-assessment, and V-30 is computed from checks that can fail.
+    """
+
+    tier: INDUSTRY_TIER
+    # The bank's own category, e.g. "retail property development". None when
+    # `tier` is "clear" — being on no list is not a category.
+    category: str | None
+    evidence: str
+    rationale: str
+    # Which input carried the answer. Recorded because the two disagree and the
+    # disagreement is the finding: an analyst reading "watch" needs to know
+    # whether it came from the company's own words or from a code registered
+    # decades ago.
+    source: Literal["business_purpose", "industry_code"]
 
 
 # --- L2 / L4: derived, not collected ------------------------------------------
@@ -420,9 +575,9 @@ class DerivedValue(BaseModel):
     reason: str | None = None  # set only when value is None
     # Why `value` is None. `input` means an operand did not arrive — a real
     # quality signal, which V-30 reads. `domain` means the operands were sound
-    # and the answer is genuinely undefined: 자본잠식, no interest expense, a
-    # single fiscal year. That is a *correct* result, so it must not lower an
-    # agent's confidence. See agents/confidence.py.
+    # and the answer is genuinely undefined: capital erosion (자본잠식), no
+    # interest expense, a single fiscal year. That is a *correct* result, so it
+    # must not lower an agent's confidence. See agents/confidence.py.
     cause: CAUSE = None
 
 
@@ -441,9 +596,9 @@ class DerivedSeries(BaseModel):
     reason: str | None = None  # set only when value is None
     # Why `value` is None. `input` means an operand did not arrive — a real
     # quality signal, which V-30 reads. `domain` means the operands were sound
-    # and the answer is genuinely undefined: 자본잠식, no interest expense, a
-    # single fiscal year. That is a *correct* result, so it must not lower an
-    # agent's confidence. See agents/confidence.py.
+    # and the answer is genuinely undefined: capital erosion (자본잠식), no
+    # interest expense, a single fiscal year. That is a *correct* result, so it
+    # must not lower an agent's confidence. See agents/confidence.py.
     cause: CAUSE = None
     # fy -> why that year has no value. A missing year is an abstention with a
     # cause, not an absence — same reasoning as the `skip` state in score.check.
@@ -455,17 +610,22 @@ class DerivedSeries(BaseModel):
 
 
 class RecognizedComponent(BaseModel):
-    """One 담보 종류's contribution to V-26 — or the reason it made none.
+    """One collateral type's (담보 종류) contribution to V-26 — or the reason it
+    made none.
 
-    A 종류 excluded from the sum and a 종류 that contributed zero are different
+    A type excluded from the sum and a type that contributed zero are different
     facts, and the total alone cannot tell them apart. Same reasoning as
     `DerivedSeries.skipped`: an absence with a stated cause beats a silent one.
     """
 
     kind: str
     appraised_value: int | None  # 원, normalized — not the raw LineItem
-    ratio: float | None  # 담보인정비율 the bank supplied for this 종류
-    recognized: float | None  # appraised_value × ratio
+    ratio: float | None  # the recognition ratio (담보인정비율) for this type
+    senior_liens: int = 0  # 선순위채권 deducted from this type's recognized value
+    # 감정평가액 × 담보인정비율 − 선순위채권, floored at zero. Kept alongside the
+    # three operands rather than alone: a reader who sees 1.65bn against a 4.5bn
+    # appraisal needs both the ratio and the lien to tell which one did the work.
+    recognized: float | None
     reason: str | None = None  # set only when `recognized` is None
     cause: CAUSE = None
 
@@ -490,7 +650,8 @@ class HeadroomComponent(BaseModel):
     """One cap's headroom — or the reason it has none.
 
     Named per cap rather than folded into a single figure because a case can sit
-    comfortably inside its 동일인 한도 and still breach the 계열 한도. The
+    comfortably inside its single-borrower limit (동일인 한도) and still breach
+    the affiliate-group limit (계열 한도). The
     binding cap is the answer; the other one is the evidence that it binds.
     """
 
@@ -509,7 +670,8 @@ class DerivedBound(DerivedValue):
     number is a reduction, and a reader who cannot see what went into it cannot
     tell a comfortable margin under one cap from a near-breach under another.
     Kept separate from `DerivedTotal` rather than generalised: that one is keyed
-    by 종류 and multiplies, this one is keyed by cap and subtracts.
+    by collateral type (종류) and multiplies, this one is keyed by cap and
+    subtracts.
     """
 
     policy: str | None = None  # where the caps came from, e.g. BANK_POLICY_SOURCE
@@ -542,6 +704,11 @@ class Derived(BaseModel):
 
     One sub-model per layer. `orchestrator` iterates `model_fields` rather than
     naming them, so adding a layer here cannot silently print nothing.
+
+    Every member of every sub-model must be `DerivedValue`-shaped. Both that
+    print loop and `confidence.eval_confidence` dump a layer and index
+    `value["reason"]` on each member, so a field that is not a derived value
+    raises there rather than in this file.
     """
 
     fin: DerivedFin  # L2
@@ -555,7 +722,8 @@ class Derived(BaseModel):
 # given (E10). Computing either from the ratios would be reimplementing a model
 # that already exists, which INV-5 forbids.
 
-# 내부 차주등급. A bank's own scale, distinct from any bureau's — 1 is best.
+# Internal obligor grade (내부 차주등급). A bank's own scale, distinct from any
+# bureau's — 1 is best.
 CRS_GRADE = Literal[
     "1", "2", "3", "4", "5", "6", "7", "8",
     "9", "10", "11", "12", "13", "14", "15",
@@ -570,10 +738,15 @@ class Rating(BaseModel):
     different judgement by a different owner. They are kept as separate types so
     a rule keyed on one cannot silently accept the other.
 
-    `confidence` and `rationale` are deliberately absent. E10 states the
-    interface returns 차주등급, 부도확률, and contributing factors; adding fields
-    a real CRS may not return would be inventing interface surface, which is the
-    opposite of consuming an output as given.
+    `confidence` and `rationale` are deliberately absent: a CRS returns a grade,
+    not a self-assessment of it. So are the reasons it gave. V-25 names
+    `rating.grade` and `rating.pd` and nothing else, and E10 asks how the CRS's
+    inputs map and who owns access — it does not say what the response contains.
+    A field the manuscript does not specify would be interface surface invented
+    on this side of a call that does not happen here.
+
+    `as_of` is the one addition, and it is this repo's rather than the
+    manuscript's: a fetched judgement with no date cannot be aged.
     """
 
     grade: CRS_GRADE = Field(
@@ -590,17 +763,14 @@ class Rating(BaseModel):
         "1.82%. Not a percentage.",
         json_schema_extra={"code": "V-25", "path": "rating.pd"},
     )
-    contributing_factors: list[str] = Field(
-        description="What the model reports as driving the grade, one per line. "
-        "Copied from the CRS response, not written here.",
-    )
     as_of: str = Field(description="Date the rating was retrieved. " + DATE_FORMAT)
 
 
 # --- L0: the form ------------------------------------------------------------
-# The input surface for everything no document answers. A 감사보고서 supplies the
-# statements and the 주석; DART supplies the company. Everything below comes from
-# a system this project cannot reach — KED/NICE, 홈택스/위택스, a 감정평가서, the
+# The input surface for everything no document answers. An audit report
+# (감사보고서) supplies the statements and the notes (주석); DART supplies the
+# company. Everything below comes from a system this project cannot reach —
+# KED/NICE, Hometax/Wetax (홈택스/위택스), an appraisal report (감정평가서), the
 # bank's own CRS — so a person enters it, and `source` says so downstream.
 #
 # Every field carries `description` (what the format is) and `json_schema_extra`
@@ -611,7 +781,8 @@ class Rating(BaseModel):
 # for one read off a filing.
 FORM_SOURCE = "form:case_input.json"
 
-# A form value the *bank* supplies out of its own 여신 정책 — not stated by the
+# A form value the *bank* supplies out of its own lending policy (여신 정책) —
+# not stated by the
 # applicant, and not measured by an appraiser. Both kinds arrive on the same
 # case_input.json, so the filename alone cannot separate them and the source
 # string has to.
@@ -632,14 +803,72 @@ class Appraisal(BaseModel):
         "설정금액, the encumbrance registered against it, which the filing prints "
         "and the pipeline reads for itself.",
     )
+    senior_liens: int = Field(
+        default=0,
+        ge=0,
+        description="Prior claims (선순위채권) already registered against this "
+        "class of asset, in 원. Subtracted after the recognition ratio "
+        "(담보인정비율) is applied — 유효담보가액 = 감정평가액 × 담보인정비율 − "
+        "선순위채권 — because the ratio is a haircut on the asset's value and a "
+        "prior lien is a claim on the proceeds, not a reason to value the asset "
+        "differently. Zero means no prior claim, which is a statement, not a gap.",
+    )
+
+
+class GuaranteeInput(BaseModel):
+    """A guarantee letter (보증서) attached to the application.
+
+    Not the same object as the 주석's `GuaranteeLetter`, which lists guarantees
+    the company already held at period end. This one backs the loan being
+    applied for — typically 신용보증기금 (KODIT) or 기술보증기금 (KIBO) — so it is
+    an application document like the 감정평가서, and sits on the form for the
+    same reason: no filing carries it.
+
+    `verified` is stage 1's, and stage 1 is not built (§13), so it stays None
+    unless someone types it. None means nobody checked — never that it failed.
+    """
+
+    issuer: str = Field(
+        description="Who issued the guarantee (보증기관) — 신용보증기금 (KODIT), "
+        "기술보증기금 (KIBO), a bank, or a related company.",
+    )
+    kind: str = Field(
+        default="대출보증",
+        description="What is guaranteed (보증내역). A 보증기관 letter backing a "
+        "loan is 대출보증; change it if the letter says otherwise.",
+    )
+    letter_id: str | None = Field(
+        default=None,
+        description="The letter's own number (보증서번호), as printed. The only "
+        "thing that ties this record back to a document.",
+    )
+    amount: int = Field(
+        ge=0,
+        description="Guaranteed amount (보증금액), in 원. What the guarantor would "
+        "pay — not the loan amount, and not the loan amount times the ratio "
+        "unless the letter says so.",
+    )
+    coverage_ratio: float | None = Field(
+        default=None, ge=0, le=1,
+        description="Share of the loan the letter covers (보증비율), as a "
+        "fraction: 0.85 for an 85% letter, 1.0 for a full guarantee.",
+    )
+    verified: bool | None = Field(
+        default=None,
+        description="Whether the letter has been confirmed with its issuer. "
+        "Leave blank unless someone actually checked — None is 'not checked', "
+        "which is different from False.",
+    )
 
 
 class RecognitionRatio(BaseModel):
-    """담보인정비율 for one class of collateral — the bank's policy, not the asset's.
+    """The recognition ratio (담보인정비율) for one class of collateral — the
+    bank's policy, not the asset's.
 
     Deliberately not a field on `Appraisal`. An appraisal is what an appraiser
     measured about the asset; a recognition ratio is what the bank decided to
-    lend against it. Same 종류 key, two different authorities, so they are
+    lend against it. Same collateral-type (종류) key, two different
+    authorities, so they are
     entered apart and carry different `source` strings downstream.
     """
 
@@ -673,10 +902,93 @@ class VatEntry(BaseModel):
     )
 
 
+class ManualYear(BaseModel):
+    """One fiscal year of figures typed in, because this case has no filing.
+
+    Exactly the five lines the L2 variables divide — nothing else. A filing
+    carries twenty, and transcribing the rest by hand would be twenty chances to
+    mistype a number `dart_financials` reads for free from a real 감사보고서.
+
+    Only `revenue` is expected on every year: V-23 and V-24 span fiscal years by
+    definition, while V-21 and V-22 read the latest year alone. The other four
+    may be null on older years without that meaning anything went wrong.
+    """
+
+    fy: int = Field(description="The calendar year the fiscal year ends in.")
+    revenue: int | None = Field(default=None, description="매출액, in 원. V-23, V-24.")
+    total_liabilities: int | None = Field(
+        default=None, description="부채총계, in 원. V-21."
+    )
+    total_equity: int | None = Field(
+        default=None, description="자본총계, in 원. V-21."
+    )
+    operating_income: int | None = Field(
+        default=None, description="영업이익, in 원 — negative for a loss. V-22."
+    )
+    interest_expense: int | None = Field(
+        default=None, description="이자비용, in 원. V-22."
+    )
+
+
+class NoFiling(BaseModel):
+    """What DART and a 감사보고서 would have supplied, typed because neither exists.
+
+    The normal path resolves a company against DART 기업개황 and reads its
+    statements off the filing's own ACODE tags — free, deterministic, and
+    impossible to mistype. This block exists for the case where there is no
+    company to resolve and no filing to read: a fictional applicant, or a
+    scenario fixture. It is the exception, and it says so in its name.
+
+    Everything here is therefore a **typed** figure. `_from_form` stamps the
+    resulting `LineItem`s with the form as their source, so nothing built from
+    this block can ever name a filing as its origin — the same rule that keeps a
+    hand-entered 과세표준 from claiming a page number.
+
+    Absent (the default) means the ordinary path: resolve DART, read the filing.
+    """
+
+    reg_number: str | None = Field(
+        default=None,
+        description="사업자등록번호 (V-04), hyphenated — normally from DART 기업개황.",
+        json_schema_extra={"path": "corp.reg_number"},
+    )
+    industry_code: str | None = Field(
+        default=None,
+        description="Industry code (업종코드, V-05) — normally DART's `induty_code`. "
+        "A registration record, not a description of the business.",
+        json_schema_extra={"path": "corp.industry_code"},
+    )
+    business_purpose: str | None = Field(
+        default=None,
+        description="What the company actually does (사업목적) — normally the "
+        "일반사항 / 회사의 개요 sentence of its filing. The industry (업종) screen "
+        "reads this and quotes from it, so enter a sentence, not a category.",
+        json_schema_extra={"path": "corp.business_purpose"},
+    )
+    years_in_business: float | None = Field(
+        default=None, ge=0,
+        description="Business age (업력, V-06) in years — normally computed from "
+        "DART's 설립일 against the evaluation date.",
+        json_schema_extra={"path": "corp.years_in_business"},
+    )
+    existing_total: int | None = Field(
+        default=None, ge=0,
+        description="Existing borrowings (기존 여신, V-17) in 원 — normally the "
+        "단기차입금, 장기차입금 and 유동성장기부채 lines summed off ACODE.",
+        json_schema_extra={"path": "exposure.existing_total"},
+    )
+    statements: list[ManualYear] = Field(
+        default_factory=list,
+        description="One row per fiscal year (V-07), newest first.",
+        json_schema_extra={"path": "fin.statements"},
+    )
+
+
 class CaseInput(BaseModel):
     """One applicant's form — `Raw Files/CaseN/case_input.json`.
 
-    Stored per case folder rather than keyed by 사업자등록번호, because the BRN
+    Stored per case folder rather than keyed by the business registration
+    number (사업자등록번호), because the BRN
     does not exist until DART resolves `corp_name`. A form cannot key its own
     output on a value that only appears after the lookup the form triggers.
     """
@@ -706,6 +1018,25 @@ class CaseInput(BaseModel):
     tax: TaxStatus
     rating: Rating
 
+    # Absent on a real case: DART resolves `corp_name` and the filing's ACODE
+    # tags supply the statements, both free. Present only when there is neither
+    # — a fictional applicant or a scenario fixture. See `NoFiling`.
+    no_filing: NoFiling | None = Field(
+        default=None,
+        description="Typed stand-in for DART and the filing, for a case that has "
+        "neither. Leave empty whenever a 감사보고서 is in the case folder — a "
+        "figure read off ACODE cannot be mistyped and this one can.",
+        json_schema_extra={"code": "—", "path": "corp.* / fin.statements / exposure"},
+    )
+
+    guarantee_letter: GuaranteeInput | None = Field(
+        default=None,
+        description="The guarantee letter (보증서) backing this application, if "
+        "there is one. Takes precedence over any guarantee the filing's 주석 "
+        "reports: that one describes what the company already had, this one "
+        "backs the loan being asked for.",
+        json_schema_extra={"code": "V-16", "path": "guarantee"},
+    )
     appraisals: list[Appraisal] = Field(
         default_factory=list,
         description="Appraised value by class of collateral. No filing prints an "

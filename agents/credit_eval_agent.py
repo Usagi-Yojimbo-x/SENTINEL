@@ -14,9 +14,10 @@ The arithmetic lives in `ratios.py`, which already owns financial computation
 over normalized line items.
 
 This produces variables, not a rating and not a decision. The grade belongs to
-the CRS — the bank's own obligor model, invoked through `crs.py` and never
-reimplemented here — and `orchestrator.py` composes the two. Deriving a grade
-from these ratios would rebuild a model whose governance sits elsewhere.
+the CRS — the bank's own obligor model, which the form carries verbatim and
+nothing here reimplements — and `orchestrator.py` composes the two. Deriving
+a grade from these ratios would rebuild a model whose governance sits
+elsewhere.
 """
 
 from .ratios import derive
@@ -24,6 +25,6 @@ from .schema import CreditCase, Derived
 
 
 def evaluate(case: CreditCase) -> Derived:
-    """Compute every derived (L2) variable for one case."""
+    """Compute every derived variable for one case — L2 and L4."""
     return derive(case)
 

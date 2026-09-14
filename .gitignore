@@ -18,6 +18,8 @@ wheels/
 # directories
 Raw Files
 cache/llm/parsed
+# Paid, and it quotes the filings verbatim — same reason Raw Files is ignored.
+cache/llm/industry
 context_docs
 
 # files

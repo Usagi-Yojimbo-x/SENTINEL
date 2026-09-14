@@ -1,11 +1,13 @@
 """Parse a DART filing's own XML into the blocks the intake prompt reads.
 
-DART serves every 외부감사 filing as structured markup, and the PDF the web
-viewer renders is a lossy view of it. What the PDF throws away and this keeps:
+DART serves every external-audit (외부감사) filing as structured markup, and the
+PDF the web viewer renders is a lossy view of it. What the PDF throws away and
+this keeps:
 
-- `<THEAD>` column headers, so 당기 and 전기 are labelled instead of being
-  inferred from which column a number sits in;
-- `AUNIT="WON"` on the 단위 cell, so the scale is read rather than guessed;
+- `<THEAD>` column headers, so the current period (당기) and prior period (전기)
+  are labelled instead of being inferred from which column a number sits in;
+- `AUNIT="WON"` on the unit (단위) cell, so the scale is read rather than
+  guessed;
 - whole tables, so nothing splits at a page break and no data row gets promoted
   into a header slot the way `utils.table_to_md` does.
 
@@ -15,7 +17,9 @@ nothing downstream of `run_intake` has to know which representation it got.
 
 The one thing the XML does not have is pages: it carries 9 `<PGBRK>` markers
 against the PDF's 32 pages. Provenance is a section locator instead, e.g.
-`재 무 상 태 표/tbl:1` or `주석/8. 우발채무와 약정사항/tbl:1`.
+`재 무 상 태 표/tbl:1` (the balance sheet) or
+`주석/8. 우발채무와 약정사항/tbl:1` (note 8 of the notes, contingent liabilities
+and commitments).
 """
 
 import re
@@ -34,10 +38,10 @@ REPO_ROOT = HERE.parent
 # ACODE, DART's account code); TU is a cell bearing a unit attribute.
 CELL_TAGS = ("TD", "TH", "TE", "TU")
 
-# Numbered note headings inside 주석: "8. 우발채무와 약정사항", "가. ...".
+# Numbered headings inside the notes (주석): "8. 우발채무와 약정사항", "가. ...".
 NOTE_HEADING = re.compile(r"^(\d+|[가-힣])\s*\.\s*\S")
 
-# AUNITVALUE is the multiplier DART records for a 단위 cell.
+# AUNITVALUE is the multiplier DART records for a unit (단위) cell.
 UNIT_BY_SCALE = {"1": "원", "1000": "천원", "10000": "만원", "1000000": "백만원"}
 UNIT_IN_TEXT = re.compile(r"단위\s*[:：]\s*([^\s)）]+)")
 
@@ -112,7 +116,7 @@ def expand_rows(rows: list[ET.Element]) -> list[list[str]]:
     ("제 31 (당) 기") has to occupy both, or the values below it sit under the
     wrong fiscal year. A label spanning two rows ("현금및현금성자산") leaves the
     rows beneath it one cell short, which shifts every number in them one column
-    left — so 당기 gets read as 전기.
+    left — so the current period (당기) gets read as the prior one (전기).
     """
     # column index -> [text, rows still to fill]
     carry: dict[int, list] = {}
@@ -203,9 +207,9 @@ def _walk(element: ET.Element, state: _State, blocks: list[Block]) -> None:
         tag = child.tag
 
         if tag == "TITLE":
-            # A new section resets the note sub-heading and the unit: 단위 is
-            # declared per statement, and carrying one across sections would
-            # silently mislabel the next table's scale.
+            # A new section resets the note sub-heading and the unit: the unit
+            # (단위) is declared per statement, and carrying one across sections
+            # would silently mislabel the next table's scale.
             state.section = text_of(child) or state.section
             state.sub = None
             state.unit = None
@@ -214,15 +218,17 @@ def _walk(element: ET.Element, state: _State, blocks: list[Block]) -> None:
             text = text_of(child)
             if not text:
                 continue
-            # 주석 is a single TITLE covering every note, so without this the
-            # guarantee, collateral, and exposure tables would all report 주석.
+            # The notes (주석) are a single TITLE covering every note, so
+            # without this the guarantee, collateral, and exposure tables would
+            # all report the same locator.
             if NOTE_HEADING.match(text):
                 state.sub = text
             blocks.append(Block(locator=state.locator(), kind="text", content=text))
 
         elif tag == "TABLE":
-            # A 단위 usually sits in a small table above the statement it labels,
-            # so record it as state and let following tables inherit it.
+            # A unit (단위) usually sits in a small table above the statement
+            # it labels, so record it as state and let following tables inherit
+            # it.
             for cell in child.iter():
                 unit = cell_unit(cell) if cell.tag in CELL_TAGS else None
                 if unit:

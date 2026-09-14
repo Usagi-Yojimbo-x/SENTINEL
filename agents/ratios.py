@@ -64,10 +64,11 @@ def ratios(bal_sheet) -> dict[str, float | None]:
             continue
 
         # A non-positive denominator is unevaluable, not extreme. Zero would
-        # raise; negative is worse — a 자본잠식 company divided by negative
-        # equity reports a large *negative* 부채비율, which sorts as less
-        # leveraged than a healthy one under any threshold. Abstaining is the
-        # honest answer, and 자본잠식 is itself the signal.
+        # raise; negative is worse — a company in capital erosion (자본잠식)
+        # divided by negative equity reports a large *negative* debt ratio
+        # (부채비율), which sorts as less leveraged than a healthy one under any
+        # threshold. Abstaining is the honest answer, and the capital erosion is
+        # itself the signal.
         if norm_val[denominator] <= 0:
             _ratios[name] = None
             continue
@@ -99,8 +100,8 @@ def calc_ratios(files_path: Path) -> dict[str, dict[int | None, dict]]:
 # arithmetic over normalized line items, which is why they share a module.
 #
 # Every one of them goes through `score.normalize` rather than touching
-# `LineItem.value` directly. Line items carry their own 단위, so a 천원 in one
-# year against a 원 in the next produces a silently garbage answer — and V-23
+# `LineItem.value` directly. Line items carry their own unit (단위), so a 천원
+# in one year against a 원 in the next produces a silently garbage answer — V-23
 # spans years by definition.
 
 
@@ -122,13 +123,14 @@ def _won(items: dict) -> tuple[dict[str, int], list]:
 
 
 def debt_ratio(case: CreditCase) -> DerivedValue:
-    """V-21 부채비율 — total_liabilities / total_equity × 100, latest FY."""
+    """V-21 debt ratio (부채비율) — total_liabilities / total_equity × 100."""
     statement = latest(case)
     if statement is None:
         return DerivedValue(value=None, fy=[], reason="no statements", cause="input")
 
     # Delegates to RATIOS so the formula and its non-positive-denominator guard
-    # live in exactly one place. A null here is 자본잠식 or a missing operand.
+    # live in exactly one place. A null here is capital erosion (자본잠식) or a
+    # missing operand.
     value = ratios(statement.balance_sheet.model_dump())["debt_to_equity"]
     if value is None:
         equity = statement.balance_sheet.total_equity
@@ -136,9 +138,10 @@ def debt_ratio(case: CreditCase) -> DerivedValue:
         reason = (
             "negative or zero equity (자본잠식)"
             if capital_erosion
-            else "missing 부채총계 or 자본총계"
+            else "missing total liabilities (부채총계) or total equity (자본총계)"
         )
-        # 자본잠식 is a fact about the company, not a gap in the data — the
+        # Capital erosion (자본잠식) is a fact about the company, not a gap in
+        # the data — the
         # ratio is genuinely undefined and abstaining is the right answer.
         return DerivedValue(
             value=None,
@@ -151,7 +154,7 @@ def debt_ratio(case: CreditCase) -> DerivedValue:
 
 
 def interest_coverage(case: CreditCase) -> DerivedValue:
-    """V-22 이자보상배율 — operating_income / interest_expense, latest FY."""
+    """V-22 interest coverage (이자보상배율) — operating_income / interest_expense."""
     statement = latest(case)
     if statement is None:
         return DerivedValue(value=None, fy=[], reason="no statements", cause="input")
@@ -190,7 +193,7 @@ def interest_coverage(case: CreditCase) -> DerivedValue:
 
 
 def revenue_trend(case: CreditCase) -> DerivedValue:
-    """V-23 매출 CAGR, as a percentage, over every fiscal year available."""
+    """V-23 revenue (매출) CAGR, as a percentage, over every fiscal year."""
     by_fy = {}
     for statement in case.fin.statements:
         values, _ = _won({"revenue": statement.income_statement.revenue})
@@ -225,16 +228,18 @@ def revenue_trend(case: CreditCase) -> DerivedValue:
 
 
 def vat_gap(case: CreditCase) -> DerivedSeries:
-    """V-24 신고매출 괴리율 — |매출액 − 과세표준| / 과세표준 × 100, per FY.
+    """V-24 declared-revenue gap (신고매출 괴리율) — |audited revenue − VAT tax
+    base| / VAT tax base × 100, per FY.
 
-    감사보고서 매출액 and 부가세 과세표준 measure different things: 과세표준
-    excludes 면세 supplies and picks up taxable non-revenue supplies such as
-    고정자산 매각. A small gap is therefore normal and only its size carries
+    Audited revenue (감사보고서 매출액) and the VAT tax base (부가세 과세표준)
+    measure different things: the tax base excludes tax-exempt (면세) supplies
+    and picks up taxable non-revenue supplies such as fixed-asset disposals
+    (고정자산 매각). A small gap is therefore normal and only its size carries
     information.
 
     The gap is unsigned, so it cannot say which of the two figures is larger —
-    revenue declared short of what was audited and an ordinary 면세 mix produce
-    the same number. Reading a direction out of it needs a signed variable.
+    revenue declared short of what was audited and an ordinary tax-exempt mix
+    produce the same number. Reading a direction needs a signed variable.
     """
     audited: dict[int, int] = {}
     for statement in case.fin.statements:
@@ -242,10 +247,11 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
         if "revenue" in values:
             audited[statement.fy] = values["revenue"]
 
-    # 과세표준 is filed per 과세기간 — 제1기 and 제2기 — so a fiscal year's
-    # declared revenue is the sum of its periods, not a single line.
+    # The VAT tax base (과세표준) is filed per tax period (과세기간) — 제1기 and
+    # 제2기 — so a fiscal year's declared revenue is the sum of its periods, not
+    # a single line.
     #
-    # A period whose 단위 doesn't scale abstains its whole year rather than
+    # A period whose unit (단위) doesn't scale abstains its whole year rather than
     # being dropped from the sum: dropping it would understate the denominator
     # and inflate the gap, turning a unit problem into a fabricated finding.
     # Same rule as `case.total_exposure`.
@@ -263,7 +269,7 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
         return DerivedSeries(
             value=None,
             fy=[],
-            reason="no statements and no 과세표준증명원",
+            reason="no statements and no VAT tax-base certificate (과세표준증명원)",
             cause="input"
         )
 
@@ -272,19 +278,19 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
     skipped_cause: dict[int, str] = {}
     for fy in years:
         if fy in unscalable:
-            skipped[fy] = "unrecognised 단위 on a 과세기간"
+            skipped[fy] = "unrecognised unit (단위) on a tax period (과세기간)"
             skipped_cause[fy] = "input"
         elif fy not in audited:
-            skipped[fy] = "no 매출액 for this fiscal year"
+            skipped[fy] = "no revenue (매출액) for this fiscal year"
             skipped_cause[fy] = "input"
         elif fy not in declared:
-            skipped[fy] = "no 과세표준 for this fiscal year"
+            skipped[fy] = "no VAT tax base (과세표준) for this fiscal year"
             skipped_cause[fy] = "input"
-        # A non-positive 과세표준 makes the gap unevaluable, not enormous —
+        # A non-positive tax base makes the gap unevaluable, not enormous —
         # the same denominator rule every other ratio here holds to. The figure
         # arrived; it just cannot be a denominator.
         elif declared[fy] <= 0:
-            skipped[fy] = "non-positive 과세표준"
+            skipped[fy] = "non-positive VAT tax base (과세표준)"
             skipped_cause[fy] = "domain"
         else:
             gaps[fy] = round(abs(audited[fy] - declared[fy]) / declared[fy] * 100, 2)
@@ -319,15 +325,18 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
 
 
 def recognized_value(case: CreditCase) -> DerivedTotal:
-    """V-26 담보인정가액 — Σ 감정평가액 × 담보인정비율, summed over 종류 (V-15).
+    """V-26 recognized collateral value (담보인정가액) — Σ (appraised value
+    (감정평가액) × recognition ratio (담보인정비율) − prior claims (선순위채권)),
+    summed over collateral type (종류), from V-15.
 
-    **Summed by 종류, not by row.** The form supplies one 감정평가서 figure per
-    class and `process` broadcasts it onto every row of that class, correctly —
-    each 부동산 row really is covered by the 부동산 appraisal. Summing row-wise
-    would then count one appraisal once per row, and the row count is not a
-    count of assets anyway: a 감사보고서 discloses the same pledge in both the
-    차입금 and 우발채무 notes and the 주석 chain harvests both (PROJECT_SPEC §13).
-    Grouping by 종류 makes both problems unreachable.
+    **Summed by type, not by row.** The form supplies one appraisal report
+    (감정평가서) figure per class and `process` broadcasts it onto every row of
+    that class, correctly — each real-estate (부동산) row really is covered by
+    the real-estate appraisal. Summing row-wise would then count one appraisal
+    once per row, and the row count is not a count of assets anyway: an audit
+    report (감사보고서) discloses the same pledge in both the borrowings (차입금)
+    and contingent-liabilities (우발채무) notes, and the notes (주석) chain
+    harvests both (PROJECT_SPEC §13). Grouping by type makes both unreachable.
 
     The ratio is the bank's, not the asset's, so the result records where it came
     from in `policy`. TBD-E11 is still open — nothing here is expert-confirmed.
@@ -340,8 +349,9 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
             cause="input",
         )
 
-    # Group by 종류. Rows of one class share an appraisal and a ratio; what
-    # differs between them is 설정금액, which V-26 does not read.
+    # Group by collateral type (종류). Rows of one class share an appraisal and
+    # a ratio; what differs between them is the registered amount (설정금액),
+    # which V-26 does not read.
     by_kind: dict[str, list] = {}
     for item in case.collateral:
         by_kind.setdefault(item.kind, []).append(item)
@@ -352,8 +362,8 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
     abstain: str | None = None
 
     for kind, rows in by_kind.items():
-        # One appraised value per 종류. `_won` drops absent lines and reports an
-        # unrecognised 단위, which must abstain rather than silently vanish.
+        # One appraised value per type. `_won` drops absent lines and reports
+        # an unrecognised unit (단위), which must abstain rather than vanish.
         seen: set[int] = set()
         unscalable = False
         for row in rows:
@@ -366,32 +376,45 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
                     fy.add(row.appraised_value.fy)
 
         ratio = next((r.recognition_ratio for r in rows if r.recognition_ratio is not None), None)
+        # One lien figure per type, same as the appraisal it is deducted from:
+        # the form states prior claims (선순위채권) per class, not per row.
+        liens = max((r.senior_liens for r in rows), default=0)
 
         if unscalable:
             # Dropping the component would understate the total and turn a unit
             # problem into a fabricated finding. Same rule as `total_exposure`.
-            reason = "unrecognised 단위 on a 감정평가액"
+            reason = "unrecognised unit (단위) on an appraised value (감정평가액)"
             abstain = abstain or f"{reason} (종류 {kind})"
         elif len(seen) > 1:
-            # Unreachable while appraisals are keyed by 종류; reachable the moment
-            # they go per-row. The model must not silently pick one.
-            reason = "conflicting 감정평가액 for this 종류"
+            # Unreachable while appraisals are keyed by type; reachable the
+            # moment they go per-row. The model must not silently pick one.
+            reason = "conflicting appraised values (감정평가액) for this type (종류)"
             abstain = abstain or f"{reason} (종류 {kind})"
         elif not seen:
-            # No appraisal is an absence, not an abstention: this 종류 simply
+            # No appraisal is an absence, not an abstention: this type simply
             # contributes nothing, and the others still add up.
-            reason = "no 감정평가액 for this 종류"
+            reason = "no appraised value (감정평가액) for this type (종류)"
         elif ratio is None:
             # A missing ratio is different. Treating it as zero would understate
-            # 담보인정가액 with no visible cause, so it abstains the whole total.
-            reason = "no 담보인정비율 for this 종류"
+            # the recognized value (담보인정가액) with no visible cause, so it
+            # abstains the whole total.
+            reason = "no recognition ratio (담보인정비율) for this type (종류)"
             abstain = abstain or f"{reason} (종류 {kind})"
         else:
             reason = None
 
         appraised = seen.pop() if len(seen) == 1 else None
+        # 유효담보가액 = 감정평가액 × 담보인정비율 − 선순위채권. The deduction comes
+        # after the haircut, not before: the ratio is what the bank will lend
+        # against the asset's value, while a prior lien is a claim on the
+        # proceeds. Applying the ratio to a net figure would haircut the lien
+        # too and understate the bank's own position.
+        #
+        # Floored at zero. A type pledged behind liens larger than its
+        # recognized value contributes nothing; a negative would net against
+        # another type's collateral, which no lien does.
         recognized = (
-            round(appraised * ratio, 2)
+            round(max(appraised * ratio - liens, 0.0), 2)
             if reason is None and appraised is not None and ratio is not None
             else None
         )
@@ -403,6 +426,7 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
                 kind=kind,
                 appraised_value=appraised,
                 ratio=ratio,
+                senior_liens=liens,
                 recognized=recognized,
                 reason=reason,
                 cause="input" if reason else None,
@@ -425,7 +449,8 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
         return DerivedTotal(
             value=None,
             fy=sorted(fy, reverse=True),
-            reason="no 종류 has both an 감정평가액 and a 담보인정비율",
+            reason="no collateral type (종류) has both an appraised value "
+            "(감정평가액) and a recognition ratio (담보인정비율)",
             cause="input",
             policy=BANK_POLICY_SOURCE,
             components=components,
@@ -440,10 +465,13 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
 
 
 def limit_headroom(case: CreditCase) -> DerivedBound:
-    """V-27 여신한도 여유 — caps − (기존 여신 + 계열 여신 + 신청금액).
+    """V-27 lending-limit headroom (여신한도 여유) — caps − (existing exposure
+    + affiliate exposure + requested amount), i.e. 기존 여신 + 계열 여신 +
+    신청금액.
 
-    Two caps, because R-31 reads a breach of either: 동일인 한도 covers this
-    borrower alone, 동일차주(계열) 한도 covers the borrower plus its 계열. The
+    Two caps, because R-31 reads a breach of either: the single-borrower limit
+    (동일인 한도) covers this borrower alone, the borrower-group limit
+    (동일차주(계열) 한도) covers the borrower plus its affiliates (계열). The
     headline figure is the **binding** one — the minimum — because a case can sit
     comfortably inside one and breach the other, and a single number that hid
     that would be worse than none. Both appear in `components` regardless.
@@ -459,8 +487,9 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
     caps = case.exposure.caps
     amount = case.application.amount
 
-    # Operands through `normalize`, never `LineItem.value` — 기존 여신 is summed
-    # by `total_exposure` from lines that may each carry a different 단위.
+    # Operands through `normalize`, never `LineItem.value` — existing exposure
+    # (기존 여신) is summed by `total_exposure` from lines that may each carry a
+    # different unit (단위).
     values, problems = _won(
         {
             "existing_total": case.exposure.existing_total,
@@ -471,7 +500,7 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
         return DerivedBound(
             value=None,
             fy=[],
-            reason="unrecognised 단위 on an exposure line",
+            reason="unrecognised unit (단위) on an exposure line",
             cause="input",
             policy=BANK_POLICY_SOURCE,
         )
@@ -485,7 +514,7 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
     # A null `existing_total` means `total_exposure` could not compute one, not
     # that the borrower has no debt — so it abstains rather than counting zero.
     # A blank `group_total` is the opposite: the form says to leave it blank when
-    # there is no 계열, so blank is a fact and zero is the right reading.
+    # there is no affiliate group (계열), so blank is a fact and zero is right.
     existing = values.get("existing_total")
     group = values.get("group_total", 0)
 
@@ -497,10 +526,13 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
     components: list[HeadroomComponent] = []
     for name, limit, own, rest in plans:
         if limit is None:
-            reason, committed, headroom = "no 여신한도 entered for this cap", None, None
+            reason, committed, headroom = (
+                "no lending limit (여신한도) entered for this cap", None, None
+            )
         elif own is None:
             reason, committed, headroom = (
-                "no 기존 여신 total — see exposure.existing_total",
+                "no existing exposure (기존 여신) total — "
+                "see exposure.existing_total",
                 None,
                 None,
             )
@@ -522,7 +554,7 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
         return DerivedBound(
             value=None,
             fy=sorted(set(fy), reverse=True),
-            reason="no evaluable 여신한도 — see components",
+            reason="no evaluable lending limit (여신한도) — see components",
             cause="input",
             policy=BANK_POLICY_SOURCE,
             components=components,

@@ -10,10 +10,11 @@ self-report alone". A confidence is computed from checks that can fail: the
 balance-sheet identities in `eval.score`, and the share of a contract that came
 back populated. A model claiming its own work is good is not evidence.
 
-**A correct abstention is not low confidence.** 에이유씨 is in 자본잠식, so
-`debt_ratio` has no value — and that is the right answer, not a failure. A naive
-evaluated-over-attempted score would read 5/6 for that case, fall under the
-manuscript's `confidence_min: 0.85`, and route a working pipeline to a human.
+**A correct abstention is not low confidence.** 에이유씨 is in capital erosion
+(자본잠식), so `debt_ratio` has no value — and that is the right answer, not a
+failure. A naive evaluated-over-attempted score would read 5/6 for that case,
+fall under the manuscript's `confidence_min: 0.85`, and route a working
+pipeline to a human.
 `DerivedValue.cause` separates the two: `input` means an operand did not arrive,
 `domain` means the operands were sound and the answer is genuinely undefined.
 
@@ -23,13 +24,14 @@ client — `credit_eval_agent` imports it without dragging the extraction stack 
 behind it. See PROJECT_SPEC §2.
 """
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from eval.score import check
 
-from .schema import CreditCase, Derived
+from .schema import CreditCase, Derived, IndustryScreen
 
 # The manuscript's R-53 routing threshold (policy_config.yaml, TBD-owned).
 # Recorded so the number has one home; nothing here routes on it — §13.
@@ -37,10 +39,22 @@ CONFIDENCE_MIN = 0.85
 
 
 class Evidence(BaseModel):
-    """One structured check behind a confidence score — INV-3's rationale."""
+    """One named check and its outcome — INV-3's unit of rationale.
+
+    Shared with `case_handling`, whose filters are the same shape: a check that
+    can pass, fail, or not apply. Kept here because V-30 was the first thing to
+    need it, not because it is only about confidence.
+
+    `warn` exists for the bank's watch list, which is neither outcome the other
+    three cover: a watch-list sector is *permitted*, with elevated review and
+    reduced advance rates. Calling it `fail` would report a decline the bank did
+    not make, and `pass` would lose the review. Nothing in this module emits one
+    — every status here comes from `eval.score.check` — so no confidence factor
+    has to interpret it.
+    """
 
     name: str
-    status: Literal["pass", "fail", "skip"]
+    status: Literal["pass", "fail", "warn", "skip"]
     detail: str = ""
 
 
@@ -84,8 +98,9 @@ def processing_confidence(case: CreditCase) -> AgentConfidence:
 
     Two factors. `rule_check` is the balance-sheet identities: they are the only
     check in this pipeline that can catch a wrong number rather than a missing
-    one, since 자산 = 부채 + 자본 fails the moment a sign or a column is misread.
-    `extraction` is how much of the statement contract came back populated.
+    one, since assets = liabilities + equity (자산 = 부채 + 자본) fails the
+    moment a sign or a column is misread. `extraction` is how much of the
+    statement contract came back populated.
     """
     rationale: list[Evidence] = []
     passed = failed = 0
@@ -115,8 +130,9 @@ def processing_confidence(case: CreditCase) -> AgentConfidence:
     if not case.fin.statements:
         return _score("processing", {}, rationale, reason="no statements to check")
 
-    # 주석 coverage is evidence, not a factor: a company can legitimately have
-    # no guarantees, and scoring that down would punish a true reading.
+    # Notes (주석) coverage is evidence, not a factor: a company can
+    # legitimately have no guarantees, and scoring that down would punish a
+    # true reading.
     rationale.append(
         Evidence(
             name="notes:guarantee",
@@ -183,3 +199,57 @@ def eval_confidence(derived: Derived) -> AgentConfidence:
     if not attempted:
         return _score("credit_eval", {}, rationale, reason="no variables derived")
     return _score("credit_eval", {"evaluated": resolved / attempted}, rationale)
+
+
+def _squash(text: str) -> str:
+    """Whitespace-insensitive form, for comparing a quote against its source.
+
+    A filing's text arrives with the line breaks and wide spaces the document
+    printed, and a model reproducing a span rarely reproduces those. Comparing
+    raw would fail an honest quote, which would make the check useless — it
+    would fire on every case and separate nothing.
+    """
+    return re.sub(r"[\s　\xa0]+", "", text)
+
+
+def industry_confidence(screen: IndustryScreen, source: str) -> AgentConfidence:
+    """V-30 for the industry (업종) screen — is its quote actually in the source?
+
+    One factor, and deliberately not the model's own opinion of its answer. A
+    tier is a judgement and there is no arithmetic identity to check it against,
+    so the checkable thing is the citation: `IndustryScreen.evidence` claims to
+    be a span of the text the model was given, and a span either appears there
+    or it was invented. Fabricating the quote is the specific way a model-backed
+    screen fails where a lookup table cannot, so it is the specific thing
+    measured.
+
+    Scoring the citation does not score the *conclusion* — a real quote can
+    still be read into the wrong tier. It bounds the damage rather than
+    eliminating it, which is why nothing routes on this (§13).
+    """
+    quoted = _squash(screen.evidence)
+    found = bool(quoted) and quoted in _squash(source)
+
+    rationale = [
+        Evidence(
+            name="citation",
+            status="pass" if found else "fail",
+            detail=(
+                f"quoted {screen.evidence!r} from {screen.source}"
+                if found
+                else f"{screen.evidence!r} does not appear in the text the model "
+                "was given — the judgement cites something that was not there"
+            ),
+        ),
+        # Evidence, not a factor. A screen keyed on the registered industry code
+        # (업종코드) is weaker than one reading the company's own words, but it
+        # is not wrong, and scoring it down would punish a filing that stated no
+        # purpose rather than the screen that coped with it.
+        Evidence(
+            name="source",
+            status="pass" if screen.source == "business_purpose" else "skip",
+            detail=f"decided on {screen.source}",
+        ),
+    ]
+
+    return _score("industry", {"citation": 1.0 if found else 0.0}, rationale)

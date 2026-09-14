@@ -33,6 +33,7 @@ for.
 | `agents/utils.py` | pdfplumber extraction, markdown rendering, cache keys | no |
 | `agents/schema.py` | the three data contracts — `Extracted`, `CreditCase`, `Derived`, plus `Rating` | no |
 | `agents/processing_agent.py` | form + filing → `CreditCase`; reads 주석 with a model | **yes** |
+| `agents/case_handling.py` | intake checks over L1 — V-03's tenor cap, and the industry (업종) screen | **yes, the screen** |
 | `agents/confidence.py` | V-30 — per-agent confidence and INV-3 rationale | no |
 | `agents/ratios.py` | arithmetic over normalized line items; L2 variables | no |
 | `agents/credit_eval_agent.py` | `evaluate(CreditCase) -> Derived` | no |
@@ -43,7 +44,12 @@ for.
 
 The layout enforces one rule: **processing does not import credit eval, and
 credit eval does not import processing.** `orchestrator.py` is the only module
-that knows both stages exist. As `agents/credit_eval_agent.py` puts it, reaching
+that knows both stages exist. `case_handling.py` sits outside that split — it
+reads a finished `CreditCase` and is called only by the orchestrator — and it
+imports `build_chain` from the processing agent rather than keeping a second
+copy of it. That is safe for the rule as written because nothing on the eval
+side imports `case_handling`; §9's boundary check still reports `leaked: none`.
+As `agents/credit_eval_agent.py` puts it, reaching
 for `process` from the eval side "would pull the whole extraction stack —
 LangChain, pdfplumber, the DART client — into a module that only divides
 numbers." Importing the module that computes a ratio must not load any of
@@ -142,6 +148,13 @@ and locates the filing behind V-07, V-14, V-16, and V-17. `as_of` is an
 evaluation parameter, not a variable. V-19 does not exist: the manuscript's L0
 ends at V-18. V-20 (a completeness checklist) is not built; see §13.
 
+`corp.business_purpose` carries no code either, and the manuscript names no
+variable for it. It is the 일반사항 / 회사의 개요 sentence of the newest filing,
+read straight out of the document by `processing_agent.business_purpose` — free,
+never a model call, on the same principle that keeps ACODE statements off a
+model. It exists because V-05 is not a description of the business (§12), and
+the industry (업종) screen needs one it can quote.
+
 #### Divergences from the manuscript
 
 Matching the numbering makes semantic drift *harder* to notice, not easier, so
@@ -158,9 +171,24 @@ than left to be rediscovered.
   V-13, not variables. The manuscript's intake validation for it — 증명서 date
   within 30 days — is not enforced anywhere here.
 - **V-02 enum.** The manuscript has `{working_capital, facility, refinance}`
-  plus an open question (TBD-E02) about further categories; `PURPOSE` here is
-  운전자금 · 시설자금 · 창업자금 · 대환, so 창업자금 is a fourth category the
-  manuscript has not named.
+  plus an open question (TBD-E02) about further categories. `PURPOSE` here is
+  Working Capital Revolving (운전자금 한도대출) · Working Capital Amortising
+  (운전자금 분할상환) · Facility (시설자금) — **one value per tenor cap**, which
+  is what makes V-03's check a lookup rather than a judgement. Working capital
+  splits because its two repayment structures carry different maximum tenors,
+  and a single 운전자금 value would leave a 24-month request unjudgeable: inside
+  one bound and twice the other. 창업자금 was a category the manuscript never
+  named and is gone; 대환 was named and is gone too, so a refinancing
+  application has nowhere to go until a cap for it exists. §13 records the trade.
+- **V-03 max tenor.** TBD-E03, answered: revolving 12 months, amortising 36 (60
+  with written justification), facility 120. `agents/case_handling.py` holds the
+  numbers and reports a finding per case; its table is keyed on `PURPOSE` and
+  indexed directly, so a purpose added without a cap raises in a test instead of
+  passing every tenor. INV-4 puts thresholds in a versioned `policy_config.yaml`;
+  that file is still unbuilt (§13), and the constants name it as where they
+  belong. Two parts of the answer are not encoded — "annually renewable" is a
+  renewal event rather than a bound on a tenor a form carries, and a facility's
+  1–3 year grace period needs a field the schema does not have.
 - **V-16 verification.** The manuscript expects a KODIT/KIBO letter verified
   through the issuer's API. Here it is read out of 주석 with no verification
   step, and §13 records that nothing checks it against reality.
@@ -192,7 +220,7 @@ produce the same number.
 
 | id | field | origin | source |
 |---|---|---|---|
-| V-25 | `rating.grade` / `.pd` / `.contributing_factors` | **form** | the bank's CRS, entered as it returned them |
+| V-25 | `rating.grade` / `.pd` | **form** | the bank's CRS, entered as it returned them |
 
 L3 is neither read from a document nor computed from L2 — it is another model's
 output, which is why `Rating` sits in its own fence in `agents/schema.py` rather
@@ -267,12 +295,12 @@ than a missing one, and the share of the statement contract that came back
 populated.
 
 **A correct abstention is not low confidence.** `DerivedValue.cause` separates
-`input` (an operand did not arrive) from `domain` (the operands were sound and
-the answer is genuinely undefined). Case2 is the worked example: 에이유씨 is in
-자본잠식, so `debt_ratio` abstains, and that is the pipeline working. Counting it
-as a miss would read 5/6 = 0.83, fall under the manuscript's
-`confidence_min: 0.85`, and route a correct result to a human under R-53.
-Credit eval scores 1.00 on that case instead.
+two kinds: `input` (an operand did not arrive) and `domain` (the operands were
+sound and the answer is genuinely undefined). Only `input` counts against an
+agent. Case2 is the worked example: 에이유씨 is in 자본잠식, so `debt_ratio`
+abstains, and that is the pipeline working. Counting it as a miss would read
+5/6 = 0.83, fall under the manuscript's `confidence_min: 0.85`, and route a
+correct result to a human under R-53.
 
 A `skip` is excluded from the rule-check denominator rather than counted as a
 failure — §9 already establishes that a skipped identity is unevaluable, not
@@ -283,6 +311,43 @@ INV-3 is enforced in `orchestrator.run`, which raises if an agent reports
 neither a confidence nor a reason, or a confidence with no rationale. That is
 the only place in the pipeline able to reject an output, which is what the
 invariant asks for.
+
+### The industry screen
+
+`IndustryScreen` is the one judgement in the repo — neither collected nor
+computed. It puts an applicant on the bank's **restricted** list (hard
+exclusion), its **watch** list (permitted, with elevated review and reduced
+advance rates), or neither (**clear**).
+
+**A model decides it, and the lists are a prompt rather than a table.** Most of
+what they name is not a sector: "unlicensed" lending is a licence, "speculative"
+acquisition is an intent, and a sanctioned entity is an identity. None of the
+three is expressible as an industry code, and a keyword list for them would
+either miss every case or fire on every licensed lender. Six of the thirteen
+categories map to a KSIC prefix at all; the rest do not.
+
+**It reads two inputs and says which one decided.** `corp.industry_code` (V-05)
+is what DART has registered; `corp.business_purpose` is what the newest filing
+says the company does. They disagree in the live data — see §12 — so
+`IndustryScreen.source` records whether the tier rests on the filing's words or
+on the code, and the finding repeats it in prose. The prompt is explicit that
+the words win.
+
+**The judgement is checkable because the quote is.** `evidence` must be a span
+copied out of the text the model was shown. `confidence.industry_confidence`
+squashes whitespace on both sides and asserts the span is really there — a
+citation that is not in the source is a fabricated judgement, and it is the one
+failure a model-backed screen has that a lookup table does not. That check, not
+the model's opinion of its own answer, is the V-30 factor: INV-3 says "NOT LLM
+self-report alone", so `IndustryScreen` carries no `confidence` field for the
+same reason `Rating` does not. Scoring the citation does not score the
+conclusion — a real quote can still be read into the wrong tier — so it bounds
+the damage rather than removing it, which is part of why nothing routes on it.
+
+**No text, no call.** A filing that states no business purpose leaves the
+registered code as the only input, and screening on that alone would be a
+judgement with nothing behind it that also billed for the privilege. The screen
+returns `skip` and says so.
 
 ## 5. Sourcing rules
 
@@ -447,7 +512,7 @@ case.** `corp_grade: "AAA+"`, `ceo_grade: 1200`, `pd: 1.4`, `grade: "16"`, a
 negative 신청금액, a 0-month tenor, and an unlisted 자금용도 are each rejected by
 `CaseInput` — as a `literal_error` or a bounds error — rather than coerced.
 
-Current baseline: **1 failed, 40 passed, 2 skipped, 2 xfailed** — the failure is
+Current baseline: **1 failed, 66 passed, 2 skipped, 2 xfailed** — the failure is
 the known `table_to_md` continuation-table bug (a table spanning a PDF page
 break loses a data row), which does not affect DART XML filings since
 `dart_xml.table_md` reads the real `<THEAD>` instead.
@@ -470,13 +535,21 @@ The module-boundary claim in §2 is independently checkable: importing
 
 ## 10. Cost model and caching
 
-The only paid calls are LLM extraction (`agents/processing_agent.py`) and the
-one-time policy-corpus embedding (`agents/retrieval.py`). Two chains bill:
+The paid calls are LLM extraction (`agents/processing_agent.py`), the industry
+(업종) screen (`agents/case_handling.py`), and the one-time policy-corpus
+embedding (`agents/retrieval.py`). Three chains bill:
 
-| chain | schema | fires on |
-|---|---|---|
-| `note_templates` | `FilingNotes` | a DART XML filing — its 주석 only |
-| `templates` | `Extracted` | a PDF 감사보고서 — the whole filing, the fallback path |
+| chain | schema | config | fires on |
+|---|---|---|---|
+| `note_templates` | `FilingNotes` | `agents_config.yml` | a DART XML filing — its 주석 only |
+| `templates` | `Extracted` | `agents_config.yml` | a PDF 감사보고서 — the whole filing, the fallback path |
+| `templates` | `IndustryScreen` | `industry_config.yml` | one case with a `business_purpose`, once |
+
+The screen's prompt lives in its own file rather than as a third key in
+`agents_config.yml`, and the reason is the cache key below: a key added to that
+file is harmless, but the file is where a prompt edit goes wrong, and separating
+them means the screen can be rewritten freely without anyone having to prove
+that the twelve paid extractions survived it.
 
 Everything else is free: the form, DART, and an XML filing's statements read from
 ACODE (§6). The vision chain is gone — it used to bill for every 사업자등록증 and
@@ -488,7 +561,12 @@ of (file hash · model id · prompt text · schema JSON)
 relevant cache entries on its own, with no hand-maintained version number to
 remember to bump. The two chains cannot collide: a different prompt and a
 different schema produce a different key, so a `FilingNotes` entry can never be
-served for an `Extracted` request or the reverse. `cache/llm/raw/` is written **before** the response is
+served for an `Extracted` request or the reverse — and the screen, with a third
+prompt and a third schema, collides with neither. Its first key component is not
+a file hash but a hash of the exact text the model is shown (company name,
+industry code, business purpose), since its input is a case and not a document.
+Its entries live in `cache/llm/industry/`, gitignored like `parsed/` because they
+quote the filings verbatim. `cache/llm/raw/` is written **before** the response is
 validated against its schema, so a schema mismatch never costs the paid
 response that produced it — it stays re-parseable offline once the schema is
 fixed.
@@ -556,8 +634,47 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
 ## 13. Limits — what is not built
 
 - **No decision.** The rating exists (§4, L3) but nothing consumes it: there is
-  no approve/decline, no limit, no pricing. `evaluate` still produces variables
-  only, and the grade is fetched beside it rather than computed from it.
+  no approve/decline and no routing. `evaluate` still produces variables only,
+  and the grade is fetched beside it rather than computed from it. Pricing is
+  its own entry below.
+- **No pricing.** V-28 `spread_bp` and V-29 `raroc` are manuscript variables
+  this repo does not build — there is no L5, in code or in the contracts. Under
+  INV-5 the spread belongs to the bank's pricing engine; E13, whether that
+  engine is callable at all, is unanswered; and a curve invented here would be a
+  pricing model with no owner, the same refusal §5 already makes for the CRS
+  grade. The RAROC hurdle comparison goes with it, since E14 owns the rate.
+- **No covenants, and no message contract to carry them.** The manuscript's
+  M-03 bundles V-26, V-27, the R-30 hard-constraint results and
+  `proposed_terms` — amount, spread, RAROC, covenants (E25) — into one
+  RiskAssessment output. This repo builds the variables and organizes them by
+  layer in `Derived`, not by emitting agent, so none of the four M-contracts
+  exists as a shape. Covenants are not modelled at all.
+- **No decision on a failed filter.** `agents/case_handling.py` runs the intake
+  checks — V-03's tenor cap and the industry (업종) screen — and returns
+  findings. `orchestrator` prints them. Nothing halts, routes, or records an
+  override, so a working-capital term inside the 37–60 month justification band
+  reports what would lift it, a `restricted` industry reports the exclusion it
+  would trigger, and the pipeline carries on producing variables either way. The
+  manuscript's R-10 knock-out series is not built.
+- **A reduced advance rate is reported, not applied.** The bank's watch list
+  permits its sectors "with elevated review and reduced advance rates". The
+  reduction would change the recognition ratio (담보인정비율) that V-26
+  multiplies by, and choosing a haircut is a decision, so the finding names the
+  condition and `Derived.collateral` is computed as if it had not been imposed.
+  A reader who assumes V-26 already accounts for it would be wrong, which is why
+  the finding says so in as many words.
+- **The industry screen is not a sanctions check.** The bank's restricted list
+  names sanctioned entities and the prompt carries that wording, but nothing
+  here fetches a designation list — there is none in the repo and no offline
+  source for one. The model can only act on what the filing says, so a
+  designated counterparty that does not announce itself passes. Screening
+  properly needs a name and 사업자등록번호 lookup against a maintained list, and
+  that is an integration, not a prompt.
+- **"Any sector under an active reduction programme" is not screened either.**
+  It is a bank-maintained, dated list rather than a property of the borrower.
+  It belongs in `policy_config.yaml` (INV-4) with the date it was set; hard-coded
+  or written into a prompt, an expired programme would go on excluding sectors
+  invisibly.
 - **The CRS is the one input that cannot be bought.** KED and NICE are
   commercial APIs; the CRS is internal to a bank, on a segregated network. Its
   response is typed onto the form as returned.
@@ -648,10 +765,17 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   ACODE at all — 에이유씨 prints 분양미수금 rather than 매출채권 — and fall back
   to a label match scoped to the statement table. A second company's filings
   would be the first real test of both.
-- **`industry_code` has no documented taxonomy and varies in width** (3 to 5
-  digits observed). Any rule keyed on 업종 must compare a prefix, not match
-  the whole string, or it will silently miss every company whose code is
-  narrower than the rule's table.
+- **`industry_code` has no documented taxonomy, varies in width, and can be
+  stale.** Widths of 3 to 5 digits are observed, so any rule keyed on 업종 must
+  compare a prefix rather than the whole string, or it will silently miss every
+  company whose code is narrower than the rule's table. The deeper problem is
+  that the code is a registration record and not a description of the business:
+  에이유씨 is registered `68211`, residential property management (주거용 부동산
+  관리업), and its own 회사의 개요 says 부동산 분양대행업, 부동산개발 및 매매 —
+  it develops and sells real estate, which is on the bank's watch list and which
+  the code does not mention. The code is not wrong about 1993; it is wrong about
+  the borrower. This is why `corp.business_purpose` exists and why the industry
+  (업종) screen is given both inputs and reports which one decided.
 - **No scan is read at all.** The vision path is deleted: `corp.reg_number`
   comes from DART, and 과세표준 comes from the form. A `business_registration`
   image in a case folder is now classified and ignored. A cross-check of a
