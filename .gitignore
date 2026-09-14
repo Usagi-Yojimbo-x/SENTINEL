@@ -21,6 +21,11 @@ cache/llm/parsed
 # Paid, and it quotes the filings verbatim — same reason Raw Files is ignored.
 cache/llm/industry
 context_docs
+# Symlinks into .venv — Streamlit ships developing-with-streamlit inside its own
+# package. Committing the link would point at a gitignored virtualenv and break
+# on every other checkout; committing the target would vendor a dependency's file.
+.agents
+.claude/skills
 
 # files
 WORKLOG.md
