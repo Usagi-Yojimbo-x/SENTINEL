@@ -20,6 +20,11 @@ Raw Files
 cache/llm/parsed
 # Paid, and it quotes the filings verbatim — same reason Raw Files is ignored.
 cache/llm/industry
+# Case decision history — a live record with analyst notes in it, per case.
+cache/graph
+# The version of a policy file each console save replaced. Local history of an
+# untracked file; there is nothing for git to keep here.
+cache/policy
 context_docs
 # Symlinks into .venv — Streamlit ships developing-with-streamlit inside its own
 # package. Committing the link would point at a gitignored virtualenv and break
@@ -29,5 +34,10 @@ context_docs
 
 # files
 WORKLOG.md
+# Private keys, wherever they land. A key committed here is a key to rotate,
+# not a file to delete — history keeps it.
+*.pem
+*.key
+id_rsa
 tests/ideas.ipynb
 scratch.py

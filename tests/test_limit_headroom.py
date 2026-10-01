@@ -6,7 +6,7 @@ Two caps, and the answer is the binding one. Pure arithmetic over a hand-built
 
 import pytest
 
-from agents.ratios import limit_headroom, recognized_value
+from agents.tools.ratios import limit_headroom, recognized_value
 from agents.schema import BANK_POLICY_SOURCE, LendingCaps
 from tests.cases import case, collateral, money
 
@@ -116,33 +116,28 @@ def test_caps_reject_a_negative_limit():
 
 
 
-def test_senior_liens_are_deducted_after_the_ratio():
-    """V-26 = 감정평가액 × 담보인정비율 − 선순위채권, in that order.
+def test_senior_liens_are_reported_not_deducted():
+    """V-26 = 감정평가액 × 담보인정비율, the build pack's formula.
 
-    Order matters and the two readings differ by a lot. A 4.5bn asset at 0.7
-    behind a 1.5bn prior claim (선순위채권) recognizes 1.65bn this way and 2.1bn
-    the other — haircutting the lien alongside the asset would credit the bank
-    with collateral a senior lender is first in line for.
+    A 4.5bn asset at 0.7 recognizes 3.15bn whatever prior claim (선순위채권)
+    sits in front of it. The lien is carried on the component so stage 6 can see it,
+    because deducting it here would change the variable the R-rules read.
     """
     result = recognized_value(
         case(collateral("부동산", money(4_500_000_000), 0.7,
                         senior_liens=1_500_000_000))
     )
-    assert result.value == pytest.approx(1_650_000_000.00)
+    assert result.value == pytest.approx(3_150_000_000.00)
     assert result.components[0].senior_liens == 1_500_000_000
 
 
-def test_liens_larger_than_the_recognized_value_floor_at_zero():
-    """A type pledged behind bigger liens contributes nothing, never a negative.
-
-    A negative component would net against another type's collateral, and no
-    lien reaches across assets like that.
-    """
+def test_a_lien_larger_than_the_appraisal_changes_nothing():
+    """The product stands on its own — no floor is needed because nothing nets."""
     result = recognized_value(
         case(collateral("부동산", money(1_000_000_000), 0.7,
                         senior_liens=5_000_000_000))
     )
-    assert result.value == pytest.approx(0.0)
+    assert result.value == pytest.approx(700_000_000.00)
 
 
 def test_no_lien_is_the_default_and_changes_nothing():

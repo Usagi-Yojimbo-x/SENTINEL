@@ -1,0 +1,70 @@
+# PROVENANCE IS NOT UNIFORM. Three kinds of number live here and they are marked
+# individually:
+#   bank      — stated by the bank. Trustworthy.
+#   fixture   — a placeholder from sample_cases_v0_2_scenarios.json's meta,
+#   inferred  — derived by fitting the 13 fixture cases. A guess with evidence.
+#               Every one of these is a question for the bank.
+
+version: "0.1"
+as_of: "2026-09-20"
+
+tenor_max_months:
+  source: bank
+  Working Capital Revolving: 12
+  Working Capital Amortising: 36
+  Facility: 120
+  justified:
+    # "3 years, 5 with justification" — the band above the cap that a written
+    # justification can lift. Nothing here accepts one; §13, no decision.
+    Working Capital Amortising: 60
+
+thresholds:
+  vat_gap_max_pct:
+    source: fixture          # meta: "vat_gap_max 5%"
+    value: 5.0
+  interest_coverage_min:
+    source: fixture          # implied by the INTEREST_COVERAGE_BELOW_1 flag name
+    value: 1.0
+  revenue_cagr_min_pct:
+    source: inferred         # REVENUE_DECLINING fires on any negative CAGR
+    value: 0.0
+  rollover_line_reduction_cagr_pct:
+    source: fixture          # meta: "rollover line reduction if revenue CAGR < -10%" (E18 open)
+    value: -10.0
+  startup_years:
+    source: inferred         # fits: 2y, 1y, 2y flagged; 6y and up not
+    value: 3
+  min_fiscal_years:
+    source: inferred         # THIN_FILE_ONE_YEAR fires with one year of revenue
+    value: 2
+  grade_cutoff:
+    source: fixture          # meta: "grade_cutoff BB"
+    value: "BB"
+
+authority:
+  # A loan above a level goes to the level above it. branch_max is the bank's own
+  branch_max:
+    source: fixture          # meta: "branch_max 5bn KRW (expert note)"
+    value: 5000000000
+  hq_max:
+    # source: inferred, and weakly. The only constraint the fixture gives is
+    # 7bn -> branch-level and 25bn -> HQ-level, so any value in (7bn, 25bn]
+    # reproduces it. 20bn is a guess inside that window and nothing more.
+    # ASK THE BANK before this number decides anything.
+    source: inferred
+    value: 20000000000
+
+exclusions:
+  # Three rules that suppress another rule. All three were read off the fixture's
+  # expected_flags rather than stated by anyone, and each is a question:
+  #
+  # - A negative operating income reports NEGATIVE_OPERATING_INCOME and not
+  #   INTEREST_COVERAGE_BELOW_1, even though the coverage ratio is also below 1.
+  #   The more specific fact wins; reporting both would double-count one cause.
+  # - An amount above hq_max reports only AMOUNT_ABOVE_HQ_AUTHORITY. Authority
+  #   levels are a ladder, and naming two rungs says nothing the top rung didn't.
+  # - GRDE_AT_OR_BELOW_CUTOFF does not fire on a guarantee-backed loan.
+  source: inferred
+  negative_operating_income_suppresses_coverage: true
+  hq_authority_suppresses_branch: true
+  guarantee_exempts_grade_cutoff: true

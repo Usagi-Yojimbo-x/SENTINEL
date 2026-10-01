@@ -15,9 +15,9 @@ from typing import get_args
 
 import pytest
 
-from agents import case_handling
-from agents.case_handling import TENOR_MAX_MONTHS, check_case, check_tenor
-from agents.confidence import industry_confidence
+from agents.tools import industry
+from agents.tools.filtering import TENOR_MAX_MONTHS, check_tenor
+from agents.confidence import citation_evidence
 from agents.schema import PURPOSE, IndustryScreen
 from tests.cases import case
 
@@ -79,17 +79,23 @@ def test_facility_caps_at_ten_years(months, expected):
     assert status("Facility", months) == expected
 
 
-def test_check_case_returns_a_list_of_named_findings():
-    """`check_case` is the entry point; a list, so a third check can join it.
+def test_the_processing_agent_composes_both_stage_3_tools():
+    """Stage 3 has two halves and the agent runs both.
 
-    No `business_purpose` on this case, so the screen skips without calling —
-    the tenor half of the suite stays free.
+    `_finish` is where they are composed — the tools themselves know nothing
+    about each other, which is what makes them tools. No `business_purpose` on
+    this case, so the screen skips without building a chain and the test stays
+    free.
     """
-    findings, screen = check_case(case(purpose="Facility", tenor_months=60))
-    assert [f.name for f in findings] == ["tenor_max", "industry"]
-    assert findings[0].status == "pass"
-    assert findings[1].status == "skip"
-    assert screen is None
+    from agents.processing_agent import _finish
+
+    out = _finish(case(purpose="Facility", tenor_months=60), None)
+    assert [f.name for f in out.findings] == ["tenor_max", "industry"]
+    assert out.findings[0].status == "pass"
+    assert out.findings[1].status == "skip"
+    assert out.screen is None
+    # Stage 2 rides along: the same agent owns it.
+    assert out.fin.debt_ratio is not None
 
 
 # --- the industry (업종) screen -----------------------------------------------
@@ -124,12 +130,12 @@ def screen(monkeypatch, tmp_path):
     under a test's key would otherwise land in `cache/llm/industry/` and be
     served to a real run as though it had been paid for.
     """
-    monkeypatch.setattr(case_handling, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
+    monkeypatch.setattr(industry, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
 
     def run(answer: IndustryScreen, **kwargs):
         chain = FakeChain(answer)
-        monkeypatch.setattr(case_handling, "build_chain", lambda *a, **k: chain)
-        evidence, judged = case_handling.screen_industry(
+        monkeypatch.setattr(industry, "_chain", lambda *a, **k: chain)
+        evidence, judged = industry.screen_industry(
             case(business_purpose=PURPOSE_TEXT, **kwargs)
         )
         return evidence, judged, chain
@@ -152,14 +158,14 @@ def test_no_business_purpose_skips_without_calling(monkeypatch, tmp_path):
     is 68211, property management, and develops real estate. Screening on it
     alone would be a judgement with nothing behind it, and it would bill for one.
     """
-    monkeypatch.setattr(case_handling, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
+    monkeypatch.setattr(industry, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
 
     def explode(*args, **kwargs):
         raise AssertionError("built a chain with no text to screen — this bills")
 
-    monkeypatch.setattr(case_handling, "build_chain", explode)
+    monkeypatch.setattr(industry, "_chain", explode)
 
-    evidence, judgement = case_handling.screen_industry(case())
+    evidence, judgement = industry.screen_industry(case())
     assert evidence.status == "skip"
     assert judgement is None
     assert "업종코드" in evidence.detail
@@ -167,12 +173,11 @@ def test_no_business_purpose_skips_without_calling(monkeypatch, tmp_path):
 
 def test_a_blank_business_purpose_is_the_same_as_none(monkeypatch, tmp_path):
     """Whitespace is not a business purpose, and must not buy a model call."""
-    monkeypatch.setattr(case_handling, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
-    monkeypatch.setattr(
-        case_handling, "build_chain",
+    monkeypatch.setattr(industry, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
+    monkeypatch.setattr(industry, "_chain",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("billed on blank text")),
     )
-    evidence, _ = case_handling.screen_industry(case(business_purpose="   \n  "))
+    evidence, _ = industry.screen_industry(case(business_purpose="   \n  "))
     assert evidence.status == "skip"
 
 
@@ -240,12 +245,12 @@ def test_the_model_is_shown_both_inputs(screen):
 
 def test_a_second_call_is_served_from_cache(screen, monkeypatch, tmp_path):
     """One case, one bill. The second run must not reach the chain."""
-    monkeypatch.setattr(case_handling, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
+    monkeypatch.setattr(industry, "INDUSTRY_CACHE_DIR", tmp_path / "industry")
     chain = FakeChain(judged("clear", None))
-    monkeypatch.setattr(case_handling, "build_chain", lambda *a, **k: chain)
+    monkeypatch.setattr(industry, "_chain", lambda *a, **k: chain)
 
     for _ in range(2):
-        case_handling.screen_industry(case(business_purpose=PURPOSE_TEXT))
+        industry.screen_industry(case(business_purpose=PURPOSE_TEXT))
     assert len(chain.calls) == 1
 
 
@@ -257,17 +262,16 @@ def test_a_fabricated_quote_is_caught(screen):
     tier that can be checked mechanically — so it is what V-30 measures.
     """
     _, judgement, _ = screen(judged("restricted", "gambling", evidence="카지노 운영"))
-    score = industry_confidence(judgement, PURPOSE_TEXT)
-    assert score.confidence == 0.0
-    assert [e.status for e in score.rationale if e.name == "citation"] == ["fail"]
+    cited = citation_evidence(judgement, PURPOSE_TEXT)
+    assert cited.status == "fail"
+    assert "does not appear" in cited.detail
 
 
 def test_a_real_quote_scores(screen):
     _, judgement, _ = screen(
         judged("watch", "retail property development", evidence="부동산개발 및 매매")
     )
-    score = industry_confidence(judgement, PURPOSE_TEXT)
-    assert score.confidence == 1.0
+    assert citation_evidence(judgement, PURPOSE_TEXT).status == "pass"
 
 
 def test_a_quote_survives_rewrapping():
@@ -277,4 +281,4 @@ def test_a_quote_survives_rewrapping():
     every case and separate nothing.
     """
     judgement = judged("watch", "construction", evidence="부동산개발\n및  매매")
-    assert industry_confidence(judgement, PURPOSE_TEXT).confidence == 1.0
+    assert citation_evidence(judgement, PURPOSE_TEXT).status == "pass"

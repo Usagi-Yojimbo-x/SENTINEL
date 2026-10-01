@@ -16,8 +16,18 @@ meta:
   version: "1.0.0"
 
 model:
-  provider: "google-genai"
-  identifier: "gemini-3.5-flash"
+  provider: "google_genai"
+  identifier: "gemini-3.6-flash"
+  parameters:
+    temperature: 0.0
+
+# The conversational and judge model (agents/chat.py, agents/graph.py). A
+# separate key, because `model.identifier` above is hashed into the industry
+# cache key — repointing that one to another provider would invalidate all 42
+# paid screens. Nothing hashes this one, so it is free to change.
+chat_model:
+  provider: "google_genai"
+  identifier: "gemini-3.6-flash"
   parameters:
     temperature: 0.0
 

@@ -26,34 +26,47 @@ for.
 | module | role | costs money |
 |---|---|---|
 | `ui/form.py` | the input form — writes `case_input.json` | no |
-| `agents/inventory.py` | walk a case folder, hash and classify each file; read the form | no |
-| `agents/dart.py` | DART OpenAPI client — corp code, 기업개황, 공시검색, 원본파일 | no |
-| `agents/dart_xml.py` | DART filing XML → prompt blocks | no |
-| `agents/dart_financials.py` | DART filing XML → 재무제표, read from ACODE | no |
-| `agents/utils.py` | pdfplumber extraction, markdown rendering, cache keys | no |
+| `agents/inventory.py` | read `case_input.json` into a `CaseInput` | no |
+| `agents/utils.py` | config loading and the paid-response cache | no |
 | `agents/schema.py` | the three data contracts — `Extracted`, `CreditCase`, `Derived`, plus `Rating` | no |
-| `agents/processing_agent.py` | form + filing → `CreditCase`; reads 주석 with a model | **yes** |
-| `agents/case_handling.py` | intake checks over L1 — V-03's tenor cap, and the industry (업종) screen | **yes, the screen** |
+| `agents/processing_agent.py` | stages 0–3 — form → `CreditCase`, L2, the filters | **yes**, via the screen |
+| `agents/tools/filtering.py` | stage 3 — V-03's tenor cap, deterministic | no |
+| `agents/tools/industry.py` | stage 3 — the industry (업종) screen | **yes** |
+| `agents/tools/ratios.py` | the arithmetic behind stages 2 and 4; L2 and L4 variables | no |
+| `agents/tools/policy.py` | stage 5 — every threshold, read from `policy_config.yaml` | no |
+| `agents/risk_agent.py` | stages 4–5 — `assess` for the L4 variables, `check` for the policy flags | no |
 | `agents/confidence.py` | V-30 — per-agent confidence and INV-3 rationale | no |
-| `agents/ratios.py` | arithmetic over normalized line items; L2 variables | no |
-| `agents/credit_eval_agent.py` | `evaluate(CreditCase) -> Derived` | no |
 | `agents/orchestrator.py` | the only module that knows every stage | yes, via processing |
 | `eval/score.py` | unit normalization + balance-sheet invariants | no |
-| `tests/test_utils.py` | the pure markdown-rendering functions | no |
-| `agents/retrieval.py` | policy-corpus index (parked; overlay rules, not the grade) | yes, once |
 
-The layout enforces one rule: **processing does not import credit eval, and
-credit eval does not import processing.** `orchestrator.py` is the only module
-that knows both stages exist. `case_handling.py` sits outside that split — it
-reads a finished `CreditCase` and is called only by the orchestrator — and it
-imports `build_chain` from the processing agent rather than keeping a second
-copy of it. That is safe for the rule as written because nothing on the eval
-side imports `case_handling`; §9's boundary check still reports `leaked: none`.
-As `agents/credit_eval_agent.py` puts it, reaching
-for `process` from the eval side "would pull the whole extraction stack —
+Everything the pipeline no longer reaches is under `archived/`, with a README
+saying why each thing is there: the DART client and both filing readers, the
+extraction prompts, the PDF tools and their suite, the case-folder walk, the
+policy corpus and its index, and the legacy ratios. **`agents/` contains only
+what a live run touches.** The cost of that leanness is stated plainly:
+`process` now raises on any case without a `no_filing` block, so Case1 and Case2
+do not run, and the 12 paid extractions in `cache/llm/parsed/` are unreachable
+until the filing path is restored. They are kept, not deleted.
+
+**Three things are agents — `processing_agent`, `risk_agent`, `orchestrator` —
+and everything else is a tool.** The division follows the bank's stage model
+(`context_docs/stages.md`) rather than the contract layers: processing owns
+stages 0 to 3, risk owns stage 4 (and would own stage 5), and the orchestrator
+composes them, assembles `Derived` from both agents' halves, and enforces INV-3.
+A tool is a plain typed function with one job, no orchestration inside, and
+contracts at both ends. None is a LangChain `@tool` yet; wiring them up that way
+would turn the agents into model-driven loops and bill on runs that are free
+today.
+
+The layout enforces one rule: **`agents/tools/ratios.py` imports only
+contracts.** Computing a ratio must never load the whole extraction stack —
 LangChain, pdfplumber, the DART client — into a module that only divides
-numbers." Importing the module that computes a ratio must not load any of
-that. §9 shows this is checked, not just asserted.
+numbers, and because `risk_agent` imports nothing but that module and the
+schema, it inherits the guarantee. Neither agent can reach the other through the
+arithmetic they share. `tools/industry.py` does need `build_chain`, and imports
+it from `processing_agent` at call time rather than at module scope, so
+importing `agents.tools` stays cheap for anything that only wants the
+deterministic half. §9 shows this is checked, not just asserted.
 
 ## 3. Data flow
 
@@ -181,7 +194,7 @@ than left to be rediscovered.
   named and is gone; 대환 was named and is gone too, so a refinancing
   application has nowhere to go until a cap for it exists. §13 records the trade.
 - **V-03 max tenor.** TBD-E03, answered: revolving 12 months, amortising 36 (60
-  with written justification), facility 120. `agents/case_handling.py` holds the
+  with written justification), facility 120. `agents/tools/filtering.py` holds the
   numbers and reports a finding per case; its table is keyed on `PURPOSE` and
   indexed directly, so a purpose added without a cap raises in a test instead of
   passing every tenor. INV-4 puts thresholds in a versioned `policy_config.yaml`;
@@ -195,7 +208,7 @@ than left to be rediscovered.
 
 ### Derived (L2) variables
 
-Formulas and null conditions, from `agents/ratios.py`:
+Formulas and null conditions, from `agents/tools/ratios.py`:
 
 | id | field | formula | returns null when |
 |---|---|---|---|
@@ -477,7 +490,7 @@ rather than reading `LineItem.value` directly, because units vary per line
 - **A number in parentheses is negative.** Dropping the sign breaks the
   accounting identity 자산 = 부채 + 자본.
 - **A non-positive denominator makes a ratio unevaluable, not extreme**
-  (`agents/ratios.py:52-59`) — a 자본잠식 company divided by negative equity
+  (`agents/tools/ratios.py`) — a 자본잠식 company divided by negative equity
   would otherwise report a large *negative* 부채비율, which sorts as less
   leveraged than a healthy company under any threshold.
 - **An incomplete form is rejected before anything is spent.**
@@ -530,14 +543,14 @@ clean:
   the strongest check available without a hand count.
 
 The module-boundary claim in §2 is independently checkable: importing
-`agents.credit_eval_agent` must pull in neither `agents.processing_agent`,
-`agents.dart`, pdfplumber, nor LangChain. It prints `leaked: none`.
+`agents.tools.ratios` and `agents.risk_agent` must pull in neither
+`agents.processing_agent`, pdfplumber, nor LangChain. It prints `leaked: none`.
 
 ## 10. Cost model and caching
 
 The paid calls are LLM extraction (`agents/processing_agent.py`), the industry
-(업종) screen (`agents/case_handling.py`), and the one-time policy-corpus
-embedding (`agents/retrieval.py`). Three chains bill:
+(업종) screen (`agents/tools/industry.py`), and the one-time policy-corpus
+embedding (`archived/retrieval.py`, parked). Three chains bill:
 
 | chain | schema | config | fires on |
 |---|---|---|---|
@@ -626,9 +639,9 @@ uv run python -m agents.dart            # DART lookup: profile + filing list (fr
 uv run python -m agents.dart_xml        # parse a filing XML into prompt blocks (free)
 uv run python -m agents.dart_financials # 재무제표 from ACODE, no model call (free)
 uv run python -m eval.score             # invariants over saved runs (free)
-uv run python -m agents.ratios          # ratios over saved runs (free)
+uv run python -m agents.tools.ratios    # legacy ratios over saved runs (free)
 uv run python -m agents.orchestrator    # full pipeline: case + L2 vars + L3 rating (costs money)
-uv run python -m agents.retrieval       # build/query the policy index (costs money once)
+uv run python -m archived.retrieval     # build/query the policy index (costs money once)
 ```
 
 ## 13. Limits — what is not built
@@ -637,6 +650,17 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   no approve/decline and no routing. `evaluate` still produces variables only,
   and the grade is fetched beside it rather than computed from it. Pricing is
   its own entry below.
+- **No recommendation and no routing reason.** Stage 5's thresholds are built —
+  `agents/tools/policy.py` reproduces 18 of the scenario set's 20
+  `expected_flags` — but a flag is an observation. The stage also owes a
+  recommendation and a routing reason, and both are decisions. Two flags are
+  missing for want of variables rather than thresholds: `COVERAGE_SHORTFALL`
+  needs a coverage ratio (V-26 over exposure) and `COLLATERAL_VALUE_DROP` needs
+  the prior appraisal the fixture carries and the schema does not.
+- **The thresholds are mostly not the bank's.** `policy_config.yaml` tags each
+  value `bank`, `fixture` or `inferred`. Only the tenor caps are `bank`. Three
+  suppression rules under `exclusions` were fitted to 13 cases and are questions,
+  not policy.
 - **No pricing.** V-28 `spread_bp` and V-29 `raroc` are manuscript variables
   this repo does not build — there is no L5, in code or in the contracts. Under
   INV-5 the spread belongs to the bank's pricing engine; E13, whether that
@@ -649,7 +673,8 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   RiskAssessment output. This repo builds the variables and organizes them by
   layer in `Derived`, not by emitting agent, so none of the four M-contracts
   exists as a shape. Covenants are not modelled at all.
-- **No decision on a failed filter.** `agents/case_handling.py` runs the intake
+- **No decision on a failed filter.** `agents/tools/filtering.py` and
+  `agents/tools/industry.py` run the intake
   checks — V-03's tenor cap and the industry (업종) screen — and returns
   findings. `orchestrator` prints them. Nothing halts, routes, or records an
   override, so a working-capital term inside the 37–60 month justification band
@@ -680,7 +705,7 @@ uv run python -m agents.retrieval       # build/query the policy index (costs mo
   response is typed onto the form as returned.
 - **The policy corpus has no role in the grade.** Retrieval over
   `policy/` supplies overlay rules and clause citations for a rationale, not
-  the rating — that question is settled, and `agents/retrieval.py` stays parked
+  the rating — that question is settled, and `archived/retrieval.py` stays parked
   on its own terms.
 - **V-30's extraction factor cannot tell an absent line from an unread one.**
   It counts populated `LineItem`s over total fields, so a filer whose statements

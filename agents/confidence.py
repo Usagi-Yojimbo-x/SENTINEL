@@ -1,27 +1,13 @@
-"""V-30 `agents[i].confidence` — how far each agent's own output can be trusted.
+"""V-30 — how far each agent's own output can be trusted.
 
 INV-3: "Every agent output must carry rationale (structured evidence) and
 confidence. Outputs without them are rejected by the Orchestrator."
 
-Two rules shape everything here.
-
-**Never a model's self-report.** The manuscript is explicit — "NOT LLM
-self-report alone". A confidence is computed from checks that can fail: the
-balance-sheet identities in `eval.score`, and the share of a contract that came
-back populated. A model claiming its own work is good is not evidence.
-
-**A correct abstention is not low confidence.** 에이유씨 is in capital erosion
-(자본잠식), so `debt_ratio` has no value — and that is the right answer, not a
-failure. A naive evaluated-over-attempted score would read 5/6 for that case,
-fall under the manuscript's `confidence_min: 0.85`, and route a working
-pipeline to a human.
-`DerivedValue.cause` separates the two: `input` means an operand did not arrive,
-`domain` means the operands were sound and the answer is genuinely undefined.
-
-Both functions read a finished contract rather than instrumenting an agent,
-which is what keeps this module free of LangChain, pdfplumber, and the DART
-client — `credit_eval_agent` imports it without dragging the extraction stack in
-behind it. See PROJECT_SPEC §2.
+Two rules shape it. **Never a model's self-report** — the manuscript says "NOT
+LLM self-report alone", so every factor is a check that can fail. **A correct
+abstention is not low confidence** — `DerivedValue.cause` separates `input` (an
+operand did not arrive) from `domain` (the answer is genuinely undefined), and
+only `input` counts against.
 """
 
 import re
@@ -31,7 +17,13 @@ from pydantic import BaseModel, Field
 
 from eval.score import check
 
-from .schema import CreditCase, Derived, IndustryScreen
+from .schema import (
+    CreditCase,
+    DerivedCollateral,
+    DerivedFin,
+    DerivedLimit,
+    IndustryScreen,
+)
 
 # The manuscript's R-53 routing threshold (policy_config.yaml, TBD-owned).
 # Recorded so the number has one home; nothing here routes on it — §13.
@@ -41,16 +33,8 @@ CONFIDENCE_MIN = 0.85
 class Evidence(BaseModel):
     """One named check and its outcome — INV-3's unit of rationale.
 
-    Shared with `case_handling`, whose filters are the same shape: a check that
-    can pass, fail, or not apply. Kept here because V-30 was the first thing to
-    need it, not because it is only about confidence.
-
-    `warn` exists for the bank's watch list, which is neither outcome the other
-    three cover: a watch-list sector is *permitted*, with elevated review and
-    reduced advance rates. Calling it `fail` would report a decline the bank did
-    not make, and `pass` would lose the review. Nothing in this module emits one
-    — every status here comes from `eval.score.check` — so no confidence factor
-    has to interpret it.
+    `warn` is for permitted-with-conditions: a watch-list sector or a policy
+    flag. `fail` would report a decline nobody made.
     """
 
     name: str
@@ -61,10 +45,9 @@ class Evidence(BaseModel):
 class AgentConfidence(BaseModel):
     """V-30 for one agent, with the evidence for reading it.
 
-    `confidence` is the product of `factors`; a factor that could not be
-    computed leaves `confidence` None with a `reason` rather than 0.0. Zero
-    asserts "certainly wrong" where the truth is "unknown", and every other
-    variable in this repo already holds that line.
+    `confidence` is the product of `factors`. No factors leaves it None with a
+    `reason`, never 0.0 — zero asserts "certainly wrong" where the truth is
+    "unknown".
     """
 
     agent: str  # "processing" | "credit_eval"
@@ -93,14 +76,20 @@ def _score(agent: str, factors: dict[str, float], rationale: list[Evidence],
     )
 
 
-def processing_confidence(case: CreditCase) -> AgentConfidence:
-    """V-30 for the processing agent — did the filing read cleanly?
+def processing_confidence(
+    case: CreditCase,
+    fin: DerivedFin | None = None,
+    screen: IndustryScreen | None = None,
+) -> AgentConfidence:
+    """V-30 for the processing agent — stages 0 to 3, in one score.
 
-    Two factors. `rule_check` is the balance-sheet identities: they are the only
-    check in this pipeline that can catch a wrong number rather than a missing
-    one, since assets = liabilities + equity (자산 = 부채 + 자본) fails the
-    moment a sign or a column is misread. `extraction` is how much of the
-    statement contract came back populated.
+    Four factors: `rule_check` (the balance-sheet identities — the only check
+    that catches a *wrong* number, not a missing one), `extraction` (how much of
+    the contract came back populated), `derived` (how many L2 variables
+    resolved), `citation` (whether the 업종 screen's quote was really there).
+
+    `fin` and `screen` are optional; a factor never computed is absent rather
+    than assumed perfect.
     """
     rationale: list[Evidence] = []
     passed = failed = 0
@@ -127,12 +116,9 @@ def processing_confidence(case: CreditCase) -> AgentConfidence:
             filled += sum(1 for v in fields.values() if v is not None)
             total += len(fields)
 
-    if not case.fin.statements:
-        return _score("processing", {}, rationale, reason="no statements to check")
-
-    # Notes (주석) coverage is evidence, not a factor: a company can
-    # legitimately have no guarantees, and scoring that down would punish a
-    # true reading.
+    # No early return on empty statements: L2 was still attempted, and all four
+    # abstaining is a real signal. 주석 coverage is evidence, not a factor — a
+    # company can legitimately have no guarantees.
     rationale.append(
         Evidence(
             name="notes:guarantee",
@@ -154,102 +140,93 @@ def processing_confidence(case: CreditCase) -> AgentConfidence:
     if total:
         factors["extraction"] = filled / total
 
+    if fin is not None:
+        resolved, attempted = _resolved(fin, "fin", rationale)
+        if attempted:
+            factors["derived"] = resolved / attempted
+
+    if screen is not None:
+        cited = citation_evidence(screen, case.corp.business_purpose or "")
+        rationale.append(cited)
+        factors["citation"] = 1.0 if cited.status == "pass" else 0.0
+
     if not factors:
         return _score(
             "processing", {}, rationale,
-            reason="no evaluable identity and no statement fields",
+            reason="nothing evaluable: no identity, no statement field, and no "
+            "derived variable attempted",
         )
     return _score("processing", factors, rationale)
 
 
-def eval_confidence(derived: Derived) -> AgentConfidence:
-    """V-30 for the credit-eval agent — did every variable it tried resolve?
-
-    A variable that abstained for a `domain` reason counts as a success: the
-    inputs were sound and the answer is genuinely undefined, which is the
-    pipeline working. Only an `input` abstention is a quality signal.
-    """
-    rationale: list[Evidence] = []
+def _resolved(layer, label: str, rationale: list[Evidence]) -> tuple[int, int]:
+    """Count a layer's members as resolved. A `domain` abstention counts as
+    resolved — the answer is genuinely undefined, which is the pipeline working."""
     resolved = attempted = 0
+    for name, value in layer.model_dump().items():
+        attempted += 1
+        tag = f"{label}.{name}"
 
-    for layer in Derived.model_fields:
-        for name, value in getattr(derived, layer).model_dump().items():
-            attempted += 1
-            label = f"{layer}.{name}"
-
-            if value["value"] is not None:
-                resolved += 1
-                rationale.append(Evidence(name=label, status="pass"))
-                continue
-
-            if value.get("cause") == "domain":
-                resolved += 1
-                rationale.append(
-                    Evidence(name=label, status="pass", detail=value["reason"] or "")
+        if value["value"] is not None:
+            resolved += 1
+            rationale.append(Evidence(name=tag, status="pass"))
+        elif value.get("cause") == "domain":
+            resolved += 1
+            rationale.append(
+                Evidence(name=tag, status="pass", detail=value["reason"] or "")
+            )
+        else:
+            rationale.append(
+                Evidence(
+                    name=tag,
+                    status="fail",
+                    detail=value["reason"] or "abstained with no reason",
                 )
-            else:
-                rationale.append(
-                    Evidence(
-                        name=label,
-                        status="fail",
-                        detail=value["reason"] or "abstained with no reason",
-                    )
-                )
-
-    if not attempted:
-        return _score("credit_eval", {}, rationale, reason="no variables derived")
-    return _score("credit_eval", {"evaluated": resolved / attempted}, rationale)
+            )
+    return resolved, attempted
 
 
 def _squash(text: str) -> str:
-    """Whitespace-insensitive form, for comparing a quote against its source.
-
-    A filing's text arrives with the line breaks and wide spaces the document
-    printed, and a model reproducing a span rarely reproduces those. Comparing
-    raw would fail an honest quote, which would make the check useless — it
-    would fire on every case and separate nothing.
-    """
-    return re.sub(r"[\s　\xa0]+", "", text)
+    """Whitespace-insensitive, so a rewrapped quote still matches its source."""
+    return re.sub(r"[\s\u3000\xa0]+", "", text)
 
 
-def industry_confidence(screen: IndustryScreen, source: str) -> AgentConfidence:
-    """V-30 for the industry (업종) screen — is its quote actually in the source?
+def citation_evidence(screen: IndustryScreen, source: str) -> Evidence:
+    """Is the 업종 screen's quote actually in the text it was shown?
 
-    One factor, and deliberately not the model's own opinion of its answer. A
-    tier is a judgement and there is no arithmetic identity to check it against,
-    so the checkable thing is the citation: `IndustryScreen.evidence` claims to
-    be a span of the text the model was given, and a span either appears there
-    or it was invented. Fabricating the quote is the specific way a model-backed
-    screen fails where a lookup table cannot, so it is the specific thing
-    measured.
-
-    Scoring the citation does not score the *conclusion* — a real quote can
-    still be read into the wrong tier. It bounds the damage rather than
-    eliminating it, which is why nothing routes on this (§13).
+    A quote that is not there is a fabricated judgement — the one way a
+    model-backed screen fails where a table cannot. It does not check the
+    *conclusion*: a real quote can still be read into the wrong tier.
     """
     quoted = _squash(screen.evidence)
     found = bool(quoted) and quoted in _squash(source)
-
-    rationale = [
-        Evidence(
-            name="citation",
-            status="pass" if found else "fail",
-            detail=(
-                f"quoted {screen.evidence!r} from {screen.source}"
-                if found
-                else f"{screen.evidence!r} does not appear in the text the model "
-                "was given — the judgement cites something that was not there"
-            ),
+    return Evidence(
+        name="industry:citation",
+        status="pass" if found else "fail",
+        detail=(
+            f"quoted {screen.evidence!r} from {screen.source}"
+            if found
+            else f"{screen.evidence!r} does not appear in the text the model was "
+            "given — the judgement cites something that was not there"
         ),
-        # Evidence, not a factor. A screen keyed on the registered industry code
-        # (업종코드) is weaker than one reading the company's own words, but it
-        # is not wrong, and scoring it down would punish a filing that stated no
-        # purpose rather than the screen that coped with it.
-        Evidence(
-            name="source",
-            status="pass" if screen.source == "business_purpose" else "skip",
-            detail=f"decided on {screen.source}",
-        ),
-    ]
+    )
 
-    return _score("industry", {"citation": 1.0 if found else 0.0}, rationale)
+
+def risk_confidence(
+    collateral: DerivedCollateral, limit: DerivedLimit
+) -> AgentConfidence:
+    """V-30 for the risk agent — did stage 4's two variables resolve?
+
+    One factor: there is no identity V-26 and V-27 must satisfy, so the only
+    checkable thing is whether each produced an answer or said why not.
+    """
+    rationale: list[Evidence] = []
+    resolved = attempted = 0
+    for layer, label in ((collateral, "collateral"), (limit, "limit")):
+        got, tried = _resolved(layer, label, rationale)
+        resolved += got
+        attempted += tried
+
+    if not attempted:
+        return _score("risk", {}, rationale, reason="no variables derived")
+    return _score("risk", {"evaluated": resolved / attempted}, rationale)

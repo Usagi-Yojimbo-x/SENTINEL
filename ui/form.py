@@ -1,9 +1,11 @@
 """Case input form — the front door of the pipeline.
 
 Everything here is what no document answers: the loan request, the bureau reply,
-납세 상태, 감정평가액, 계열 여신, 부가세 과세표준, and the CRS rating. The
-statements are not on this form and must not be — `agents/dart_financials.py`
-reads them from the filing's own account codes, deterministically and for free.
+납세 상태, 감정평가액, 계열 여신, and 부가세 과세표준. The
+statements are on this form now, and that is a change: `agents/dart_financials.py`
+used to read them off a filing's own account codes, deterministically and for
+free. That path is archived, so every figure a case carries is typed here and
+stamped as typed.
 
 Widgets are generated from `CaseInput.model_fields`, so every label, format
 explanation, and variable code comes from `agents/schema.py` and cannot drift
@@ -24,11 +26,9 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from eval.score import normalize  # noqa: E402
 from agents.inventory import CASE_INPUT  # noqa: E402
 from agents.schema import (  # noqa: E402
     CORP_GRADE,
-    CRS_GRADE,
     LOAN_TYPE,
     PURPOSE,
     REQUEST_TYPE,
@@ -38,7 +38,6 @@ from agents.schema import (  # noqa: E402
     Delinquency,
     GuaranteeInput,
     NoFiling,
-    Rating,
     TaxStatus,
 )
 
@@ -120,72 +119,6 @@ def hint(amount: int | float | None) -> None:
 # English first with the Korean parenthesised, the way every other label on
 # this page reads — the term a filing prints is 매출액, and a reader checking
 # the table against the document needs both words.
-FIGURE_LINES = (
-    ("Revenue (매출액)", "income_statement", "revenue"),
-    ("Operating income (영업이익)", "income_statement", "operating_income"),
-    ("Net income (당기순이익)", "income_statement", "net_income"),
-    ("Total assets (자산총계)", "balance_sheet", "total_assets"),
-    ("Total liabilities (부채총계)", "balance_sheet", "total_liabilities"),
-    ("Total equity (자본총계)", "balance_sheet", "total_equity"),
-)
-
-
-@st.cache_data(show_spinner=False)
-def audit_filings(case: str) -> tuple[list[dict], list[int], dict[str, dict[int, str]]]:
-    """The 감사보고서 in a case folder, and the figures they state.
-
-    Returns the filings, the fiscal years the pipeline would use, and one
-    already-formatted row per line in `FIGURE_LINES`. Read-only: this is the
-    same free path `process` takes — ACODE tags via `read_filing`, never a
-    model — shown so the numbers being typed below can be checked against the
-    numbers the pipeline will read.
-
-    Cached because the page reruns on every keystroke and this parses XML.
-
-    A PDF filing states nothing here: its statements come from a model at
-    process time, and asking one now would bill for a preview.
-    """
-    from agents.dart_financials import read_filing
-    from agents.inventory import walk_inventory
-    from agents.processing_agent import merge_statements
-
-    filings, facts = [], []
-    for record in walk_inventory(RAW_DIR / case):
-        if record.type != "audit_report":
-            continue
-        row = {"name": record.name, "kind": record.kind, "fy": [], "error": None}
-        if record.kind == "xml":
-            try:
-                read = read_filing(REPO_ROOT / record.path)
-                row["fy"] = [s.fy for s in read.financials.statements]
-                facts.append(read)
-            except Exception as problem:  # a broken filing must not blank the form
-                row["error"] = str(problem)
-        filings.append(row)
-
-    # The pipeline's own merge, imported rather than restated: consecutive
-    # filings overlap by a year and the ordering rule that resolves them is
-    # load-bearing (a 정정 supersedes what it corrects). A second copy here
-    # would be free to drift from the one that actually feeds the ratios.
-    statements = merge_statements(facts) if facts else []
-    years = [statement.fy for statement in statements]
-
-    rows: dict[str, dict[int, str]] = {label: {} for label, _, _ in FIGURE_LINES}
-    for statement in statements:
-        for label, block, field in FIGURE_LINES:
-            item = getattr(getattr(statement, block), field)
-            if item is None:
-                continue
-            # Never `LineItem.value` directly — a filing may state 백만원, and an
-            # unrecognised 단위 has to show as absent rather than as a number
-            # off by a thousand.
-            scaled, problems = normalize({field: item.model_dump()})
-            if problems or field not in scaled:
-                continue
-            rows[label][statement.fy] = readable(scaled[field])
-    return filings, years, rows
-
-
 def money_fields(payload: dict) -> list[tuple[str, int | None]]:
     """Every 원 amount on a filled form, labelled, in the order it was entered.
 
@@ -267,8 +200,6 @@ def blank() -> dict:
                "ceo_grade": 6, "ceo_delinquency": dict(zero)},
         "tax": {"arrears_flag": False, "arrears_amount": 0,
                 "as_of": date.today().isoformat()},
-        "rating": {"grade": "7", "pd": 0.0,
-                   "as_of": date.today().isoformat()},
         "guarantee_letter": None,
         "appraisals": [], "recognition_ratios": [],
         "vat_revenue": [], "group_total": None,
@@ -316,33 +247,6 @@ st.caption(f"`{path.relative_to(REPO_ROOT)}`")
 st.subheader("Company")
 corp_name = st.text_input("Company name (회사명)", value=data["corp_name"])
 st.caption(note(CaseInput, "corp_name"))
-
-if st.button("Look up in DART", disabled=not corp_name):
-    from agents.dart import fetch_company, find_corp, bare_name
-
-    matches = [c for c in find_corp(bare_name(corp_name), exact=False)
-               if bare_name(c.corp_name) == bare_name(corp_name)]
-    if not matches:
-        st.error(f"no DART company named {corp_name!r}")
-    elif len(matches) > 1:
-        # resolve_corp refuses to pick, and so does this: a wrong corp_code
-        # silently attaches another company's 사업자등록번호 to the case.
-        st.warning(f"{len(matches)} companies match — set corp_code to choose:")
-        for c in matches:
-            st.write(f"`{c.corp_code}` {c.corp_name}")
-    else:
-        # Kept in session state, not just rendered. Without `st.form` the page
-        # reruns on every keystroke elsewhere, and a result that vanished the
-        # moment you typed an amount would send you back to DART for a
-        # 사업자등록번호 you had already fetched.
-        st.session_state["dart_profile"] = fetch_company(
-            matches[0].corp_code
-        ).model_dump()
-
-profile = st.session_state.get("dart_profile")
-if profile:
-    st.success(f"{profile['corp_name']} · {profile['reg_number']}")
-    st.json(profile)
 
 corp_code = st.text_input(
     "corp_code — only when the name is ambiguous", value=data.get("corp_code") or ""
@@ -517,93 +421,48 @@ with right:
         },
     )
 
-    # Above 과세표준 on purpose: these are the fiscal years the pipeline will
-    # read for free, and V-08 wants the 과세표준 entered for matching years.
-    st.subheader("Audit filings (감사보고서) — read from the folder")
-    filings, years, figures = audit_filings(case)
-
-    # The no-filing block renders only when there is no filing, and its values
-    # are only saved then. Showing both at once would offer a choice that does
-    # not exist: a typed 부채총계 next to one read off ACODE is not an
-    # alternative to it, it is a way to disagree with it silently.
+    # Every figure below is typed. The paths that read a 감사보고서's ACODE tags
+    # and resolved a company against DART are archived, so this block is not a
+    # fallback any more — it is the only way financials reach a case. It renders
+    # unconditionally for the same reason.
     manual = data.get("no_filing") or {}
-    if not filings:
-        st.warning(
-            "No 감사보고서 in this case folder — fill in the block below, or the "
-            "pipeline has nothing to read."
-        )
-    for filing in filings:
-        if filing["error"]:
-            detail = f"unreadable — {filing['error']}"
-        elif filing["fy"]:
-            detail = " · ".join(f"FY{fy}" for fy in filing["fy"])
-        else:
-            detail = "PDF — statements read by a model at process time"
-        st.markdown(f"- `{filing['name']}`  \n  {detail}")
+    st.subheader("Company figures (no filing) — typed")
+    st.caption(note(CaseInput, "no_filing"))
 
-    if years:
-        # The merged three years, as the pipeline will read them. A table
-        # rather than prose: the point is comparing one line across years, and
-        # 매출액 against the 과세표준 typed directly below it.
-        header = "| | " + " | ".join(f"**FY{fy}**" for fy in years) + " |"
-        divider = "|---" * (len(years) + 1) + "|"
-        body = [
-            f"| {label} | "
-            + " | ".join(figures[label].get(fy, "—") for fy in years)
-            + " |"
-            for label, _, _ in FIGURE_LINES
-        ]
-        st.markdown("\n".join([header, divider, *body]))
-
-    st.caption(
-        "Not an input. The balance sheet (재무상태표) and income statement "
-        "(손익계산서) come from these filings' own ACODE tags, for free; the "
-        "VAT-declared revenue (과세표준) below is the figure no filing carries."
+    nf_reg = st.text_input(
+        "사업자등록번호 (V-04)", value=manual.get("reg_number") or "",
     )
+    st.caption(note(NoFiling, "reg_number"))
+    nf_industry = st.text_input(
+        "Industry code (업종코드, V-05)", value=manual.get("industry_code") or "",
+    )
+    st.caption(note(NoFiling, "industry_code"))
+    nf_purpose = st.text_area(
+        "Business purpose (사업목적)", value=manual.get("business_purpose") or "",
+        height=80,
+    )
+    st.caption(note(NoFiling, "business_purpose"))
+    nf_years = st.number_input(
+        "Business age (업력, V-06) in years", min_value=0.0,
+        value=float(manual.get("years_in_business") or 0.0), step=0.1,
+    )
+    st.caption(note(NoFiling, "years_in_business"))
+    nf_existing = st.number_input(
+        "Existing borrowings (기존 여신, V-17) in 원", min_value=0,
+        value=int(manual.get("existing_total") or 0), step=1_000_000,
+    )
+    hint(nf_existing)
+    st.caption(note(NoFiling, "existing_total"))
 
-    if not filings:
-        st.subheader("No filing — typed instead")
-        st.caption(note(CaseInput, "no_filing"))
-
-        nf_reg = st.text_input(
-            "사업자등록번호 (V-04)", value=manual.get("reg_number") or "",
-        )
-        st.caption(note(NoFiling, "reg_number"))
-        nf_industry = st.text_input(
-            "Industry code (업종코드, V-05)", value=manual.get("industry_code") or "",
-        )
-        st.caption(note(NoFiling, "industry_code"))
-        nf_purpose = st.text_area(
-            "Business purpose (사업목적)", value=manual.get("business_purpose") or "",
-            height=80,
-        )
-        st.caption(note(NoFiling, "business_purpose"))
-        nf_years = st.number_input(
-            "Business age (업력, V-06) in years", min_value=0.0,
-            value=float(manual.get("years_in_business") or 0.0), step=0.1,
-        )
-        st.caption(note(NoFiling, "years_in_business"))
-        nf_existing = st.number_input(
-            "Existing borrowings (기존 여신, V-17) in 원", min_value=0,
-            value=int(manual.get("existing_total") or 0), step=1_000_000,
-        )
-        hint(nf_existing)
-        st.caption(note(NoFiling, "existing_total"))
-
-        st.markdown("**Statements (V-07)** — one row per fiscal year")
-        nf_statements = st.data_editor(
-            manual.get("statements")
-            or [{"fy": date.today().year - 1, "revenue": 0,
-                 "total_liabilities": 0, "total_equity": 0,
-                 "operating_income": 0, "interest_expense": 0}],
-            num_rows="dynamic", width="stretch", key="no_filing_statements",
-        )
-        st.caption(note(NoFiling, "statements"))
-    else:
-        nf_reg = nf_industry = nf_purpose = ""
-        nf_years = nf_existing = 0
-        nf_statements = []
-
+    st.markdown("**Statements (V-07)** — one row per fiscal year")
+    nf_statements = st.data_editor(
+        manual.get("statements")
+        or [{"fy": date.today().year - 1, "revenue": 0,
+             "total_liabilities": 0, "total_equity": 0,
+             "operating_income": 0, "interest_expense": 0}],
+        num_rows="dynamic", width="stretch", key="no_filing_statements",
+    )
+    st.caption(note(NoFiling, "statements"))
     st.subheader("VAT-declared revenue (과세표준)")
     st.caption(note(CaseInput, "vat_revenue"))
     vat = st.data_editor(
@@ -650,21 +509,6 @@ with right:
     )
     hint(group_cap if has_grp else None)
 
-    st.subheader("CRS obligor rating")
-    crs = get_args(CRS_GRADE)
-    crs_grade = st.selectbox(
-        "Grade (차주등급)", crs, index=crs.index(data["rating"]["grade"])
-    )
-    st.caption(note(Rating, "grade"))
-    pd_value = st.number_input(
-        "PD (부도확률)", min_value=0.0, max_value=1.0,
-        value=float(data["rating"]["pd"]), step=0.0001, format="%.4f",
-    )
-    st.caption(note(Rating, "pd"))
-    rating_as_of = st.date_input(
-        "As of", value=date.fromisoformat(data["rating"]["as_of"])
-    )
-
 submitted = st.button("Save", width="stretch", type="primary")
 
 if submitted:
@@ -684,13 +528,8 @@ if submitted:
             "arrears_flag": arrears_flag, "arrears_amount": int(arrears_amount),
             "as_of": tax_as_of.isoformat(),
         },
-        "rating": {
-            "grade": crs_grade, "pd": float(pd_value),
-            "as_of": rating_as_of.isoformat(),
-        },
-        # None whenever the folder holds a filing, so a case that gains one
-        # later cannot keep serving the figures typed while it had none.
-        "no_filing": None if filings else {
+        # Always written: there is no other source of financials now.
+        "no_filing": {
             "reg_number": nf_reg or None,
             "industry_code": nf_industry or None,
             "business_purpose": nf_purpose.strip() or None,

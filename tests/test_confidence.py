@@ -7,8 +7,8 @@ not failing. Everything else guards the edges around it.
 
 import pytest
 
-from agents.confidence import eval_confidence, processing_confidence
-from agents.ratios import derive
+from agents.confidence import processing_confidence, risk_confidence
+from agents.tools.ratios import derive_fin, derive_risk
 from tests.cases import balance_sheet, case, money, statement
 
 # --- credit_eval -------------------------------------------------------------
@@ -27,11 +27,13 @@ def test_a_correct_abstention_keeps_confidence():
             ))
         ]
     )
-    derived = derive(eroded)
-    assert derived.fin.debt_ratio.value is None
-    assert derived.fin.debt_ratio.cause == "domain"
+    fin = derive_fin(eroded)
+    assert fin.debt_ratio.value is None
+    assert fin.debt_ratio.cause == "domain"
 
-    report = eval_confidence(derived)
+    # Scored by the processing agent now: stage 2 belongs to it, so its L2
+    # resolution is a factor of `confidence.processing` rather than its own.
+    report = processing_confidence(eroded, fin)
     debt = next(e for e in report.rationale if e.name == "fin.debt_ratio")
     assert debt.status == "pass"
     assert "자본잠식" in debt.detail
@@ -39,7 +41,8 @@ def test_a_correct_abstention_keeps_confidence():
 
 def test_a_missing_input_does_lower_confidence():
     """The other kind of abstention — no statements at all — is a real miss."""
-    report = eval_confidence(derive(case()))
+    empty = case()
+    report = processing_confidence(empty, derive_fin(empty))
     assert report.confidence < 1.0
     assert any(e.status == "fail" for e in report.rationale)
     trend = next(e for e in report.rationale if e.name == "fin.revenue_trend")
@@ -47,9 +50,17 @@ def test_a_missing_input_does_lower_confidence():
 
 
 def test_every_variable_appears_in_the_rationale():
-    """INV-3: the evidence has to account for the whole output, not a sample."""
-    report = eval_confidence(derive(case(statements=[statement(2025)])))
-    assert len(report.rationale) == 6  # 4 fin + 1 collateral + 1 limit
+    """INV-3: the evidence has to account for the whole output, not a sample.
+
+    Split across the two agents now — four L2 variables in processing's
+    rationale and two L4 in risk's — because each scores what it produced.
+    """
+    loaded = case(statements=[statement(2025)])
+    fin_report = processing_confidence(loaded, derive_fin(loaded))
+    assert sum(1 for e in fin_report.rationale if e.name.startswith("fin.")) == 4
+
+    risk_report = risk_confidence(*derive_risk(loaded))
+    assert len(risk_report.rationale) == 2  # collateral + limit
 
 
 # --- processing --------------------------------------------------------------

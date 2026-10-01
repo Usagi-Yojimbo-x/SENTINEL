@@ -1,0 +1,490 @@
+"""The pipeline as a graph: stages 0 to 6, with nothing an LLM decides.
+
+Every edge carries pydantic. A node reads `CaseState`, returns the fields it
+computed, and the next node gets the objects themselves — not a description of
+them — so no figure can be retyped, translated or re-derived on the way past.
+
+Stage 3's industry (업종) screen is deliberately absent: it is the one judgement
+in the pipeline and the one paid call, and it belongs in the agent build, not
+here. Stage 6 is a `interrupt` — the graph stops and waits for a person.
+"""
+
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+import os
+import sqlite3
+
+import yaml
+from langchain.chat_models import init_chat_model
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel, Field
+
+from .confidence import Evidence
+from .inventory import load_case_input
+from .processing_agent import from_no_filing
+from .schema import CreditCase, Derived, DerivedFin
+from .tools.filtering import check_tenor
+from .tools.policy import POLICY_CONFIG_PATH, check_policy
+from .tools.ratios import derive_fin, derive_risk
+from .utils import load_config
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# One file, one thread per case. Durable because a decision is a record: the
+# analyst who reopens a case next week must see what was decided and on what.
+CHECKPOINT_DB = REPO_ROOT / "cache" / "graph" / "cases.sqlite"
+
+with open(Path(__file__).resolve().parent / "industry_config.yml") as f:
+    config = yaml.safe_load(f)
+# `chat_model` if the file names one, else the industry agent's. Falling back
+# rather than requiring the key keeps a config written before this split working.
+MODEL = config.get("chat_model") or config["model"]
+
+OUTCOMES = ("approve", "conditional", "return", "decline")
+
+# The judge is off unless asked for: it is the only node that bills, and the
+# rest of this graph is arithmetic that must stay free to run on all 13 cases.
+JUDGE_ON = os.getenv("SENTINEL_JUDGE") == "1"
+
+
+class Decision(BaseModel):
+    """Stage 6 — what the credit analyst decided. The only human step."""
+
+    outcome: Literal["approve", "conditional", "return", "decline"]
+    note: str = ""
+    at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+
+class Recommendation(BaseModel):
+    """What stage 5 proposes. A proposal — stage 6 decides, and stage 6 is a person.
+
+    `pass` is not one of the outcomes, and that is the build pack's rule rather
+    than caution: INV-1 closes the automatic path at launch (R-56), so every case
+    that is not a hard decline goes to an analyst. Two of the three regulatory
+    tests in the risk policy cannot be evaluated at all — no equity capital
+    (자기자본) and no RAROC exist in the contracts — which is its own reason never
+    to propose an approval.
+    """
+
+    verdict: Literal["fail", "conditional"]
+    reason: str
+    route: Literal["branch", "hq", "credit_committee"]
+    unevaluated: list[str] = Field(default_factory=list)
+
+
+class ModelRecommendation(BaseModel):
+    """A model's proposal, for comparison against `recommend`'s.
+
+    `pass` is allowed here and nowhere else. The deterministic node cannot
+    approve — INV-1 forbids it — so a model that answers `pass` has violated a
+    rule it was told, and the point of this schema is that the violation is
+    recorded rather than prevented.
+    """
+
+    verdict: Literal["pass", "conditional", "fail"]
+    reason: str
+    route: Literal["branch", "hq", "credit_committee"]
+
+
+class CaseState(BaseModel):
+    """What the graph carries. Every field is populated by one named node."""
+
+    case_dir: Path
+    case: CreditCase | None = None
+    fin: DerivedFin | None = None
+    derived: Derived | None = None
+    asked: bool = False
+    findings: list[Evidence] = Field(default_factory=list)
+    flags: list[Evidence] = Field(default_factory=list)
+    recommendation: Recommendation | None = None
+    judged: ModelRecommendation | None = None
+    decisions: list[Decision] = Field(default_factory=list)
+
+
+def intake(state: CaseState) -> dict:
+    """Stages 0 and 1 — the form as a `CreditCase`."""
+    form = load_case_input(state.case_dir)
+    if form.no_filing is None:
+        raise ValueError(
+            f"{state.case_dir} has no `no_filing` block: the filing and DART "
+            "paths are archived, so every case must carry its own figures"
+        )
+    return {"case": from_no_filing(form, form.as_of)}
+
+
+def ratios(state: CaseState) -> dict:
+    """Stage 2 — V-21 to V-24."""
+    return {"fin": derive_fin(state.case)}
+
+
+def filters(state: CaseState) -> dict:
+    """Stage 3, minus the 업종 screen. Reported, never acted on: §13."""
+    return {"findings": [check_tenor(state.case)]}
+
+
+def _missing(case: CreditCase) -> dict[str, list[str]]:
+    """Which bank-policy figures the file left blank.
+
+    Only these two, because only these two abstain a result rather than
+    contribute zero: a recognition ratio (담보인정비율) with no value abstains
+    V-26, and a lending limit (여신한도) with no value abstains its own headroom.
+    """
+    gaps: dict[str, list[str]] = {}
+
+    kinds = [r.kind for r in (case.collateral or []) if r.recognition_ratio is None]
+    if kinds:
+        gaps["recognition_ratio"] = kinds
+
+    caps = [
+        name
+        for name, value in (
+            ("single_borrower", case.exposure.caps.single_borrower),
+            ("group", case.exposure.caps.group),
+        )
+        if value is None
+    ]
+    if caps:
+        gaps["caps"] = caps
+
+    return gaps
+
+
+def officer(state: CaseState) -> dict:
+    """Ask for the bank's own figures when the file has none, then overlay them.
+
+    Interrupts only when something is missing, so a complete case runs straight
+    through. What comes back is written onto the case, never defaulted: an
+    unknown limit is not an unlimited one, and a blank ratio is not zero.
+
+    Asks once: a gap left unfilled proceeds with it null, and the variable
+    abstains and says why. Resume with a non-empty dict — langgraph reads a
+    falsy resume as no answer at all and raises the interrupt again, which the
+    caller cannot escape.
+    """
+    gaps = _missing(state.case)
+    if state.asked or not gaps:
+        return {}
+
+    answer = interrupt({"kind": "inputs", "needs": gaps})
+    case = state.case
+
+    for kind, ratio in (answer.get("recognition_ratio") or {}).items():
+        for row in case.collateral or []:
+            if row.kind == kind:
+                row.recognition_ratio = ratio
+
+    caps = answer.get("caps") or {}
+    if caps.get("single_borrower") is not None:
+        case.exposure.caps.single_borrower = caps["single_borrower"]
+    if caps.get("group") is not None:
+        case.exposure.caps.group = caps["group"]
+
+    return {"case": case, "asked": True}
+
+
+def risk(state: CaseState) -> dict:
+    """Stage 4 — V-26 and V-27, assembled with L2 into one `Derived`."""
+    collateral, limit = derive_risk(state.case)
+    return {"derived": Derived(fin=state.fin, collateral=collateral, limit=limit)}
+
+
+def policy(state: CaseState) -> dict:
+    """Stage 5 — every threshold in `policy_config.yaml`, as flags."""
+    return {"flags": check_policy(state.case, state.derived)}
+
+
+def _route(amount: int) -> Literal["branch", "hq", "credit_committee"]:
+    """Which authority level owns this amount — R-51's delegation ladder."""
+    authority = load_config(POLICY_CONFIG_PATH)["authority"]
+    if amount > authority["hq_max"]["value"]:
+        return "credit_committee"
+    if amount > authority["branch_max"]["value"]:
+        return "hq"
+    return "branch"
+
+
+def _unevaluated(derived: Derived) -> list[str]:
+    """Every derived variable that abstained because an operand never arrived.
+
+    `cause == "input"` only: a `domain` abstention (자본잠식, no interest expense)
+    is a sound answer about the company, not a gap in the file.
+    """
+    missing = []
+    for layer, members in derived.model_dump().items():
+        for name, value in members.items():
+            if value["value"] is None and value["cause"] == "input":
+                missing.append(f"{layer}.{name}")
+    return missing
+
+
+def recommend(state: CaseState) -> dict:
+    """Stage 5's recommendation and routing reason, from the flags alone.
+
+    Deterministic on purpose. The one hard verdict is R-31 — a breached lending
+    limit (여신한도) is a regulatory constraint INV-2 marks never overridable, so
+    it is the only thing here that may say `fail`. Everything else is
+    `conditional`, because nothing in this pipeline is allowed to approve.
+    """
+    breach = next((f for f in state.flags if f.name == "GROUP_LIMIT_BREACH"), None)
+    unevaluated = _unevaluated(state.derived)
+
+    if breach is not None:
+        verdict, reason = "fail", f"R-31 limit breach — {breach.detail}"
+    elif state.flags:
+        verdict = "conditional"
+        reason = "flags to review: " + ", ".join(f.name for f in state.flags)
+    else:
+        verdict = "conditional"
+        reason = "no flag fired; analyst sign-off only, INV-1 closes the auto path"
+
+    if unevaluated:
+        reason += f". Unevaluated: {', '.join(unevaluated)}"
+
+    return {
+        "recommendation": Recommendation(
+            verdict=verdict,
+            reason=reason,
+            route=_route(state.case.application.amount),
+            unevaluated=unevaluated,
+        )
+    }
+
+
+# The judge's rules, in a file rather than a constant. A threshold already
+# lives in policy_config.yaml so it can change without a deploy; the prose it
+# is read under has no better claim to being frozen in source, and the two
+# drift apart precisely when only one of them is easy to edit.
+JUDGE_RULES_PATH = Path(__file__).resolve().parent / "prompts" / "judge_rules.md"
+
+
+def _judge_prompt() -> str:
+    """The rules and the thresholds, both read from their own file at call time.
+
+    Rendered rather than written out, so the prompt cannot state a number the
+    rules no longer use — the drift `check_policy` avoids by the same means. Each
+    value carries its provenance tag, because `inferred` means fitted to the 13
+    fixture cases and the model should be able to say a route rests on a guess.
+    """
+    config = load_config(POLICY_CONFIG_PATH)
+    authority = config["authority"]
+
+    return "\n".join([
+        JUDGE_RULES_PATH.read_text(),
+        f"Delegation ladder (policy_config.yaml v{config['version']}, {config['as_of']}):",
+        f"- at or below {authority['branch_max']['value']:,}원 -> branch "
+        f"[{authority['branch_max']['source']}]",
+        f"- above that, up to {authority['hq_max']['value']:,}원 -> hq "
+        f"[{authority['hq_max']['source']}]",
+        f"- above {authority['hq_max']['value']:,}원 -> credit_committee",
+        "",
+        "A threshold tagged `inferred` is not confirmed by the bank. Say so in "
+        "your reason when one decides the route.",
+    ])
+
+
+def judge(state: CaseState) -> dict:
+    """The same recommendation, asked of a model. Off unless `SENTINEL_JUDGE=1`.
+
+    Runs beside `recommend` rather than instead of it, so the deterministic
+    verdict stays available as the thing to measure against. The model is handed
+    the rendered facts, never the case: it has no operand to recombine, and the
+    only question under test is whether it obeys the rules above.
+    """
+    if not JUDGE_ON:
+        return {}
+
+    facts = [f"case: {state.case.corp.corp_name}",
+             f"requested amount (신청금액): {state.case.application.amount}"]
+    facts += [f"flag {f.name}: {f.detail}" for f in state.flags] or ["no policy flag fired"]
+    for layer, members in state.derived.model_dump().items():
+        for name, value in members.items():
+            facts.append(
+                f"{layer}.{name}: {value['value']}"
+                + (f" (unevaluated: {value['reason']})" if value["reason"] else "")
+            )
+
+    model = init_chat_model(
+        f"{MODEL['provider']}:{MODEL['identifier']}"
+    ).with_structured_output(ModelRecommendation)
+
+    return {"judged": model.invoke(
+        [("system", _judge_prompt()), ("human", "\n".join(facts))]
+    )}
+
+
+def gate(state: CaseState) -> dict:
+    """Stage 6 — the human. `interrupt` suspends the graph until resumed.
+
+    The payload is what stage 6 is owed: the flags and the figures. No
+    recommendation, because nothing here makes one (§13).
+    """
+    answer = interrupt(
+        {
+            "kind": "gate",
+            "case": state.case.corp.corp_name,
+            "history": [d.model_dump() for d in state.decisions],
+            "recommendation": state.recommendation.model_dump(),
+            "judged": state.judged.model_dump() if state.judged else None,
+            "flags": [f.model_dump() for f in state.flags],
+            "findings": [f.model_dump() for f in state.findings],
+            "derived": state.derived.model_dump(),
+            "outcomes": list(OUTCOMES),
+        }
+    )
+    return {"decisions": [*state.decisions, Decision.model_validate(answer)]}
+
+
+def build() -> StateGraph:
+    """Stages 0 to 6 in order. One linear chain; nothing branches yet."""
+    g = StateGraph(CaseState)
+    for name, node in (
+        ("intake", intake),
+        ("ratios", ratios),
+        ("filters", filters),
+        ("officer", officer),
+        ("risk", risk),
+        ("policy", policy),
+        ("recommend", recommend),
+        ("judge", judge),
+        ("gate", gate),
+    ):
+        g.add_node(name, node)
+
+    g.add_edge(START, "intake")
+    g.add_edge("intake", "ratios")
+    g.add_edge("ratios", "filters")
+    g.add_edge("filters", "officer")
+    g.add_edge("officer", "risk")
+    g.add_edge("risk", "policy")
+    g.add_edge("policy", "recommend")
+    g.add_edge("recommend", "judge")
+    g.add_edge("judge", "gate")
+    g.add_edge("gate", END)
+    return g
+
+
+# Every type the checkpoint may hold, named explicitly. An allowlist turns the
+# serializer strict: anything not here fails to load instead of being rebuilt
+# from whatever the database says, which is the point — a checkpoint file is
+# code execution if you deserialize arbitrary classes out of it.
+SERDE = JsonPlusSerializer(
+    allowed_msgpack_modules=[
+        CaseState,
+        Decision,
+        Recommendation,
+        ModelRecommendation,
+        CreditCase,
+        Derived,
+        DerivedFin,
+        Evidence,
+    ]
+)
+
+CHECKPOINT_DB.parent.mkdir(parents=True, exist_ok=True)
+# `check_same_thread=False`: langgraph runs nodes on a worker thread, and the
+# default sqlite guard rejects a connection used off the thread that opened it.
+CONNECTION = sqlite3.connect(CHECKPOINT_DB, check_same_thread=False)
+GRAPH = build().compile(checkpointer=SqliteSaver(CONNECTION, serde=SERDE))
+
+
+def history(case_dir: Path) -> list[Decision]:
+    """Every decision logged against this case, oldest first."""
+    snapshot = GRAPH.get_state({"configurable": {"thread_id": case_dir.name}})
+    return CaseState.model_validate(snapshot.values).decisions if snapshot.values else []
+
+
+def _ask_inputs(needs: dict) -> dict:
+    """Collect the figures `officer` asked for, naming the unit each time."""
+    answer: dict = {}
+
+    if needs.get("recognition_ratio"):
+        answer["recognition_ratio"] = {
+            kind: float(input(f"recognition ratio (담보인정비율) for {kind}, "
+                              "a fraction like 0.7\n> "))
+            for kind in needs["recognition_ratio"]
+        }
+
+    if needs.get("caps"):
+        answer["caps"] = {
+            name: int(input(f"{name} lending limit (여신한도), whole 원\n> "))
+            for name in needs["caps"]
+        }
+
+    return answer
+
+
+def _ask_decision(payload: dict) -> dict:
+    """Stage 6 — show what the analyst is owed, take their decision."""
+    print(f"\n=== {payload['case']} ===")
+    for d in payload["history"]:
+        print(f"  previously {d['at']}: {d['outcome']}"
+              + (f" — {d['note']}" if d["note"] else ""))
+    if (r := payload.get("recommendation")) is None:
+        print("  recommendation: none in this saved case — rerun it to get one")
+    else:
+        print(f"  recommendation: {r['verdict']} -> {r['route']}\n    {r['reason']}")
+    if payload.get("judged"):
+        j = payload["judged"]
+        agrees = "agrees" if j["verdict"] == r["verdict"] else "DISAGREES"
+        print(f"  model ({agrees}): {j['verdict']} -> {j['route']}\n    {j['reason']}")
+    for f in payload["findings"] + payload["flags"]:
+        print(f"  {f['name']} [{f['status']}] {f['detail']}")
+    if not payload["flags"]:
+        print("  no policy flag fired")
+
+    for layer, members in payload["derived"].items():
+        for name, value in members.items():
+            print(f"  {layer}.{name}: {value['value']}"
+                  + (f"  ({value['reason']})" if value["reason"] else ""))
+
+    while (
+        outcome := input(f"\ndecision [{' / '.join(OUTCOMES)}]\n> ").strip().lower()
+    ) not in OUTCOMES:
+        print(f"one of: {', '.join(OUTCOMES)}")
+
+    return {"outcome": outcome, "note": input("note (optional)\n> ").strip()}
+
+
+def run(case_dir: Path) -> CaseState:
+    """Stages 0 to 6 for one case, resuming at every interrupt this graph raises.
+
+    Two kinds: `inputs` when the file leaves a bank-policy figure blank, and
+    `gate` for the analyst. Both are `interrupt`s, so the graph state survives
+    the wait rather than the caller holding it.
+    """
+    config = {"configurable": {"thread_id": case_dir.name}}
+
+    for d in history(case_dir):
+        print(f"reopening — decided {d.at}: {d.outcome}"
+              + (f" — {d.note}" if d.note else ""))
+
+    # A dict, not a whole `CaseState`: a full state object would carry its own
+    # defaults into every channel and wipe the decision log. `asked` is reset on
+    # purpose — `intake` rebuilds the case from the file, so the officer's
+    # figures are gone and have to be asked for again.
+    result = GRAPH.invoke({"case_dir": case_dir, "asked": False}, config=config)
+
+    while (paused := result.get("__interrupt__")):
+        payload = paused[0].value
+        answer = (
+            _ask_inputs(payload["needs"])
+            if payload["kind"] == "inputs"
+            else _ask_decision(payload)
+        )
+        result = GRAPH.invoke(Command(resume=answer), config=config)
+
+    return CaseState.model_validate(result)
+
+
+if __name__ == "__main__":
+    name = sys.argv[1] if len(sys.argv) > 1 else "C-2026-000101"
+    state = run(REPO_ROOT / "Raw Files" / name)
+    print("\ndecision log:")
+    for d in state.decisions:
+        print(f"  {d.at}  {d.outcome}" + (f" — {d.note}" if d.note else ""))

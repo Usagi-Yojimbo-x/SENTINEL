@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.utils import (
+from archived.pdf_tools import (
     extract_pdf_tables,
     extract_pdf_text,
     row_to_md,

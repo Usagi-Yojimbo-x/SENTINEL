@@ -7,6 +7,7 @@ varying — the collateral rows, or the exposure and its caps.
 """
 
 from agents.schema import (
+    CaseGuarantee,
     Application,
     BalanceSheet,
     IncomeStatement,
@@ -91,27 +92,39 @@ def case(
     statements: list[StatementSet] | None = None,
     industry_code: str = "68211",
     business_purpose: str | None = None,
+    corp_grade: str = "BBB",
+    ceo_delinquent: bool = False,
+    arrears: bool = False,
+    years_in_business: float = 26.0,
+    loan_type: str | None = None,
+    request_type: str | None = None,
+    guarantee: CaseGuarantee | None = None,
 ) -> CreditCase:
     """A CreditCase carrying only what the derived variables under test read."""
     return CreditCase(
         as_of="2026-08-01",
         application=Application(
-            amount=amount, purpose=purpose, tenor_months=tenor_months
+            amount=amount, purpose=purpose, tenor_months=tenor_months,
+            loan_type=loan_type, request_type=request_type,
         ),
         corp=CaseCorp(
             corp_code="00000000", corp_name="테스트", reg_number="000-00-00000",
             industry_code=industry_code, established_date="2000-01-01",
-            ceo="테스트", address="서울", years_in_business=26.0,
+            ceo="테스트", address="서울", years_in_business=years_in_business,
             business_purpose=business_purpose,
         ),
         fin=CaseFinancials(statements=statements or [], vat_revenue=[]),
         cb=CreditBureau(
-            corp_grade="BBB", corp_delinquency=CLEAN,
-            ceo_grade=6, ceo_delinquency=CLEAN,
+            corp_grade=corp_grade, corp_delinquency=CLEAN, ceo_grade=6,
+            ceo_delinquency=Delinquency(
+                is_delinquent=ceo_delinquent,
+                max_overdue_days=90 if ceo_delinquent else 0,
+                overdue_amount=1_000_000 if ceo_delinquent else 0,
+            ),
         ),
-        tax=TaxStatus(arrears_flag=False, arrears_amount=0, as_of="2026-08-01"),
+        tax=TaxStatus(arrears_flag=arrears, arrears_amount=0, as_of="2026-08-01"),
         collateral=list(rows),
-        guarantee=None,
+        guarantee=guarantee,
         exposure=CaseExposure(
             short_term_borrowings=None, long_term_borrowings=None,
             current_portion_ltd=None, existing_total=existing_total,

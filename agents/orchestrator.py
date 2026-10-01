@@ -9,20 +9,19 @@ filing's notes (주석) with a model, which bills on a cache miss. Everything el
 the form, DART, and the statements read from ACODE — is free.
 """
 
+import sys
 from pathlib import Path
 
-from .case_handling import check_case
 from .confidence import (
     CONFIDENCE_MIN,
     AgentConfidence,
     Evidence,
-    eval_confidence,
-    industry_confidence,
     processing_confidence,
+    risk_confidence,
 )
-from .credit_eval_agent import evaluate
 from .processing_agent import process
-from .schema import CreditCase, Derived, Rating
+from .risk_agent import assess, check as risk_check
+from .schema import CreditCase, Derived
 
 # Resolve paths relative to this file so the module works regardless of CWD.
 HERE = Path(__file__).resolve().parent
@@ -31,47 +30,34 @@ REPO_ROOT = HERE.parent
 
 def run(
     case_dir: Path, as_of: str | None = None, config: dict | None = None
-) -> tuple[CreditCase, Derived, Rating, list[AgentConfidence], list[Evidence]]:
-    """Process one applicant's case, derive its variables, and report its rating.
+) -> tuple[CreditCase, Derived, list[AgentConfidence], list[Evidence]]:
+    """Run every stage over one case.
 
     Args:
-        case_dir: folder holding case_input.json and the applicant's filings.
-        as_of: evaluation date, YYYY-MM-DD. Defaults to today.
-        config: optional config override, passed through to the notes (주석) chain.
+        case_dir: folder holding case_input.json.
+        as_of: evaluation date, YYYY-MM-DD. Defaults to the form's own.
+        config: optional override for the 업종 screen's config.
     Returns:
-        (case, derived, rating, confidences, findings). The first three
-        because a derived value is unreadable without the case behind it — a
-        127.96% debt ratio (부채비율) says nothing without the company and the
-        fiscal year it came from — and a grade is unreadable without both. The
-        fourth because INV-3 requires it, and the fifth because a filter nobody
-        can see is a filter nobody can audit.
+        (case, derived, confidences, findings). The case rides along because a
+        127.96% 부채비율 says nothing without the company and fiscal year.
     """
-    # The rating comes back from `process` rather than being fetched separately:
-    # the form carries it, and the form is read once.
-    case, rating = process(case_dir, as_of, config)
+    out = process(case_dir, as_of, config)
 
-    # The manuscript runs its knock-outs right after L1. These are reported and
-    # not acted on: §13, no routing is built, so a failed filter must not be
-    # able to stop the rest of the pipeline from producing its variables.
-    findings, screen = check_case(case)
+    # Stage 4 takes the finished case, not the processing agent's output: the
+    # two stages share an input, not a pipeline of results.
+    collateral, limit = assess(out.case)
+    derived = Derived(fin=out.fin, collateral=collateral, limit=limit)
 
-    derived = evaluate(case)
+    # Stage 5 runs after `Derived` — its thresholds read across both layers.
+    findings = out.findings + risk_check(out.case, derived)
 
-    # V-30, computed here rather than inside either agent: both functions read a
-    # finished contract, so neither stage has to know it is being scored.
-    confidences = [processing_confidence(case), eval_confidence(derived)]
+    # One score per agent, computed here so no stage knows it is being scored.
+    confidences = [
+        processing_confidence(out.case, out.fin, out.screen),
+        risk_confidence(collateral, limit),
+    ]
 
-    # The screen is scored only when one ran. Its factor is a citation check
-    # against the very text the model was shown — `confidence` explains why that
-    # and not the model's own opinion of its answer.
-    if screen is not None:
-        confidences.append(
-            industry_confidence(screen, case.corp.business_purpose or "")
-        )
-
-    # INV-3, enforced rather than described. An agent output carrying neither a
-    # confidence nor a reason for its absence is rejected — this is the only
-    # place in the pipeline that can reject one.
+    # INV-3, enforced. The only place that can reject an output.
     for report in confidences:
         if report.confidence is None and not report.reason:
             raise ValueError(
@@ -82,13 +68,20 @@ def run(
                 f"INV-3: {report.agent} reported a confidence with no rationale"
             )
 
-    return case, derived, rating, confidences, findings
+    return out.case, derived, confidences, findings
+
+
+# The demo case when none is named. Case1 and Case2 carry filings and no
+# `no_filing` block, so `process` raises on them — this one is a scenario
+# fixture and runs.
+DEFAULT_CASE = REPO_ROOT / "Raw Files" / "C-2026-000101"
 
 
 if __name__ == "__main__":
-    case, derived, rating, confidences, findings = run(
-        REPO_ROOT / "Raw Files" / "Case2"
-    )
+    # Case1 and Case2 carry filings and no `no_filing` block; `process` raises
+    # on them.
+    case_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE
+    case, derived, confidences, findings = run(case_dir)
 
     print()
     print(f"{case.corp.corp_name}  ({case.corp.reg_number})")
@@ -103,8 +96,7 @@ if __name__ == "__main__":
           f"{case.application.tenor_months}개월")
     print(f"  fiscal years: {[s.fy for s in case.fin.statements]}")
 
-    # Printed whatever the outcome, unlike the confidence rationale below: with
-    # one filter built, silence on a pass is indistinguishable from a check that
+    # Printed whatever the outcome: silence on a pass reads like a check that
     # never ran.
     print()
     print("---" * 20)
@@ -190,10 +182,3 @@ if __name__ == "__main__":
             if item.status != "pass":
                 detail = f" — {item.detail}" if item.detail else ""
                 print(f"      [{item.status:4}] {item.name}{detail}")
-
-    # L3, printed apart from the variables: this one was fetched, not computed.
-    print(
-        f"\n  CRS obligor grade (차주등급) {rating.grade}"
-        f"  ·  probability of default (부도확률) {rating.pd:.2%}"
-        f"  (as of {rating.as_of})"
-    )

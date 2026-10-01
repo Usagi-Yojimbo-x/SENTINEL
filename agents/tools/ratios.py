@@ -1,11 +1,20 @@
-from pathlib import Path
-from eval.score import normalize, statements
-import json
+"""Stage arithmetic — V-21…V-24 (L2) and V-26, V-27 (L4).
 
-from .schema import (
+Pure. This module imports the contracts and `eval.score`'s unit normalization
+and nothing else, which is the rule §9 checks: computing a ratio must never load
+LangChain, pdfplumber, or the DART client. Both agents call it and neither can
+reach the other through it.
+
+`RATIOS` / `ratios()` above the L2 banner are not leftovers: they own the
+formula table and the non-positive-denominator guard, and `debt_ratio`
+delegates to them so that guard lives in one place.
+"""
+
+from eval.score import normalize
+
+from ..schema import (
     BANK_POLICY_SOURCE,
     CreditCase,
-    Derived,
     DerivedBound,
     DerivedCollateral,
     DerivedFin,
@@ -17,10 +26,6 @@ from .schema import (
     RecognizedComponent,
     StatementSet,
 )
-
-# Resolve paths relative to this file so the module works regardless of CWD.
-HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent
 
 # name -> (operand keys, formula, denominator key). The formula's parameters are
 # the operands in the same order, so a mismatch is a TypeError on the spot
@@ -81,20 +86,6 @@ def ratios(bal_sheet) -> dict[str, float | None]:
 
 # Later, to read all data from all the files and pass all identities
 # to calculate ratios, read from cross-files
-def calc_ratios(files_path: Path) -> dict[str, dict[int | None, dict]]:
-    """Ratios per document, per fiscal year."""
-    all_ratios = {}
-    for run_file in sorted(files_path.glob("*.json")):
-        data = json.loads(run_file.read_text(encoding="utf-8"))
-        doc_key = run_file.stem
-
-        all_ratios[doc_key] = {
-            fy: ratios(bal_sheet) for fy, bal_sheet in statements(data)
-        }
-
-    return all_ratios
-
-
 # --- L2 derived variables -----------------------------------------------------
 # The functions above read saved run JSON; these read a CreditCase. Both are
 # arithmetic over normalized line items, which is why they share a module.
@@ -326,20 +317,19 @@ def vat_gap(case: CreditCase) -> DerivedSeries:
 
 def recognized_value(case: CreditCase) -> DerivedTotal:
     """V-26 recognized collateral value (담보인정가액) — Σ (appraised value
-    (감정평가액) × recognition ratio (담보인정비율) − prior claims (선순위채권)),
-    summed over collateral type (종류), from V-15.
+    (감정평가액) × recognition ratio (담보인정비율)), summed over collateral type
+    (종류), from V-15.
 
-    **Summed by type, not by row.** The form supplies one appraisal report
-    (감정평가서) figure per class and `process` broadcasts it onto every row of
-    that class, correctly — each real-estate (부동산) row really is covered by
-    the real-estate appraisal. Summing row-wise would then count one appraisal
-    once per row, and the row count is not a count of assets anyway: an audit
-    report (감사보고서) discloses the same pledge in both the borrowings (차입금)
-    and contingent-liabilities (우발채무) notes, and the notes (주석) chain
-    harvests both (PROJECT_SPEC §13). Grouping by type makes both unreachable.
+    **Summed by type, not by row.** One appraisal figure per class is broadcast
+    onto every row of that class, so summing row-wise would count it N times.
 
-    The ratio is the bank's, not the asset's, so the result records where it came
-    from in `policy`. TBD-E11 is still open — nothing here is expert-confirmed.
+    **Prior claims (선순위채권) are reported, not deducted.** The build pack's
+    V-26 is the product alone, and netting a lien off it here would silently
+    change the variable the R-rules read. The figure rides on each component so
+    stage 6 can see it.
+
+    The ratio is the bank's, so `policy` records where it came from. TBD-E11 is
+    open — nothing here is expert-confirmed.
     """
     if not case.collateral:
         return DerivedTotal(
@@ -376,8 +366,8 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
                     fy.add(row.appraised_value.fy)
 
         ratio = next((r.recognition_ratio for r in rows if r.recognition_ratio is not None), None)
-        # One lien figure per type, same as the appraisal it is deducted from:
-        # the form states prior claims (선순위채권) per class, not per row.
+        # One lien figure per type: the form states prior claims (선순위채권)
+        # per class, not per row. Carried onto the component, not deducted.
         liens = max((r.senior_liens for r in rows), default=0)
 
         if unscalable:
@@ -404,17 +394,9 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
             reason = None
 
         appraised = seen.pop() if len(seen) == 1 else None
-        # 유효담보가액 = 감정평가액 × 담보인정비율 − 선순위채권. The deduction comes
-        # after the haircut, not before: the ratio is what the bank will lend
-        # against the asset's value, while a prior lien is a claim on the
-        # proceeds. Applying the ratio to a net figure would haircut the lien
-        # too and understate the bank's own position.
-        #
-        # Floored at zero. A type pledged behind liens larger than its
-        # recognized value contributes nothing; a negative would net against
-        # another type's collateral, which no lien does.
+        # 담보인정가액 = 감정평가액 × 담보인정비율.
         recognized = (
-            round(max(appraised * ratio - liens, 0.0), 2)
+            round(appraised * ratio, 2)
             if reason is None and appraised is not None and ratio is not None
             else None
         )
@@ -433,8 +415,8 @@ def recognized_value(case: CreditCase) -> DerivedTotal:
             )
         )
 
-    # Components are kept even when the total abstains: an analyst handed a bare
-    # null cannot tell a missing appraisal from a missing policy.
+    # Components kept even when the total abstains: a bare null cannot tell a
+    # missing appraisal from a missing policy.
     if abstain is not None:
         return DerivedTotal(
             value=None,
@@ -568,22 +550,23 @@ def limit_headroom(case: CreditCase) -> DerivedBound:
     )
 
 
-def derive(case: CreditCase) -> Derived:
-    """Every derived variable for one case — L2 (fin) and L4 (collateral, limit)."""
-    return Derived(
-        fin=DerivedFin(
-            debt_ratio=debt_ratio(case),
-            interest_coverage=interest_coverage(case),
-            revenue_trend=revenue_trend(case),
-            vat_gap=vat_gap(case),
-        ),
-        collateral=DerivedCollateral(recognized_value=recognized_value(case)),
-        limit=DerivedLimit(headroom=limit_headroom(case)),
+# Two entry points because two agents own the halves — L2 is processing's,
+# L4 is risk's. `orchestrator` assembles `Derived` from both.
+
+
+def derive_fin(case: CreditCase) -> DerivedFin:
+    """L2 — V-21…V-24, the ratios over normalized line items."""
+    return DerivedFin(
+        debt_ratio=debt_ratio(case),
+        interest_coverage=interest_coverage(case),
+        revenue_trend=revenue_trend(case),
+        vat_gap=vat_gap(case),
     )
 
 
-if __name__ == "__main__":
-    for doc_key, by_fy in calc_ratios(REPO_ROOT / "eval" / "runs").items():
-        print(f"--- {doc_key}")
-        for fy, values in sorted(by_fy.items(), key=lambda kv: kv[0] or 0):
-            print(f"  FY{fy}: {values}")
+def derive_risk(case: CreditCase) -> tuple[DerivedCollateral, DerivedLimit]:
+    """L4 — V-26 and V-27, the two variables that read bank policy."""
+    return (
+        DerivedCollateral(recognized_value=recognized_value(case)),
+        DerivedLimit(headroom=limit_headroom(case)),
+    )

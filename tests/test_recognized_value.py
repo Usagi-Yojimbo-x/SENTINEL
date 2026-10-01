@@ -8,7 +8,7 @@ why they need a test rather than a run of the pipeline.
 
 import pytest
 
-from agents.ratios import recognized_value
+from agents.tools.ratios import recognized_value
 from agents.schema import BANK_POLICY_SOURCE
 from tests.cases import case, collateral as row, money as appraisal
 
