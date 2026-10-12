@@ -14,7 +14,8 @@ import pytest
 
 from agents.risk_agent import assess
 from agents.schema import CaseGuarantee, Derived, LendingCaps
-from agents.tools.policy import check_policy
+from agents.confidence import Evidence
+from agents.tools.policy import check_policy, route
 from agents.tools.ratios import derive_fin
 from tests.cases import case, income_statement, money, statement
 
@@ -172,3 +173,65 @@ def test_thresholds_are_not_hard_coded():
     collateral_layer, limit = assess(c)
     derived = Derived(fin=derive_fin(c), collateral=collateral_layer, limit=limit)
     assert "STARTUP_TRACK" in {f.name for f in check_policy(c, derived, cfg)}
+
+
+# --- R-50 series: HITL routing ------------------------------------------------
+# One test per rule, each firing it alone, plus the two cases that are easy to
+# get wrong: the ordering (first match owns the queue) and the clean case, which
+# still reaches an analyst because INV-1 closes the automatic path.
+
+def routed(c, **kw):
+    """One case through the real router, with the real config."""
+    collateral_layer, limit = assess(c)
+    derived = Derived(fin=derive_fin(c), collateral=collateral_layer, limit=limit)
+    return route(c, derived, **kw)
+
+
+def rules(reasons: list[str]) -> list[str]:
+    return [reason.split(":", 1)[0] for reason in reasons]
+
+
+def test_a_clean_case_still_reaches_an_analyst():
+    """R-56. The automatic path is closed, so nothing is approved by falling through."""
+    queue, reasons = routed(healthy())
+    assert queue == "analyst"
+    assert rules(reasons) == ["R-56"]
+
+
+def test_an_amount_over_branch_authority_goes_up_the_ladder():
+    queue, reasons = routed(healthy(amount=6_000_000_000))
+    assert queue == "hq"
+    assert "R-51" in rules(reasons)
+
+
+def test_the_first_match_owns_the_queue():
+    """R-51 before R-52: a large loan with a poor grade is the ladder's, not an analyst's."""
+    queue, reasons = routed(healthy(amount=6_000_000_000, corp_grade="BB"))
+    assert queue == "hq"
+    assert rules(reasons)[:2] == ["R-51", "R-52"]
+
+
+def test_a_grade_at_the_cutoff_routes_to_an_analyst():
+    queue, reasons = routed(healthy(corp_grade="BB"))
+    assert queue == "analyst"
+    assert "R-52" in rules(reasons)
+
+
+def test_low_confidence_routes_to_an_analyst():
+    queue, reasons = routed(healthy(), confidences=[0.9, 0.4])
+    assert queue == "analyst"
+    assert "R-53" in rules(reasons)
+
+
+def test_an_unresolved_confidence_is_not_a_high_one():
+    """A score that could not be computed fails R-53 like a low one."""
+    _, reasons = routed(healthy(), confidences=[None])
+    assert "R-53" in rules(reasons)
+
+
+def test_a_failed_invariant_routes_but_a_skipped_one_does_not():
+    """R-54. A missing line is an absence, not a broken invariant."""
+    failed = [Evidence(name="FY2025:balance", status="fail", detail="자산 != 부채 + 자본")]
+    skipped = [Evidence(name="FY2025:balance", status="skip", detail="no total assets")]
+    assert "R-54" in rules(routed(healthy(), violations=failed)[1])
+    assert "R-54" not in rules(routed(healthy(), violations=skipped)[1])

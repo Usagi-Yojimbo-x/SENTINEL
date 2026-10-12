@@ -12,7 +12,7 @@ a routing reason; both are decisions (§13).
 """
 
 from pathlib import Path
-from typing import get_args
+from typing import Literal, get_args
 
 from ..confidence import Evidence
 from ..schema import CORP_GRADE, CreditCase, Derived
@@ -160,3 +160,92 @@ def check_policy(
         ))
 
     return flags
+
+# --- R-50 series: HITL routing -------------------------------------------------
+
+QUEUE = Literal["analyst", "branch", "hq", "credit_committee"]
+
+
+def _by_amount(amount: int, authority: dict) -> QUEUE:
+    """R-51's delegation ladder. Only reached once the amount needs delegating."""
+    if amount > authority["hq_max"]["value"]:
+        return "credit_committee"
+    if amount > authority["branch_max"]["value"]:
+        return "hq"
+    return "branch"
+
+
+def route(
+    case: CreditCase,
+    derived: Derived,
+    confidences: list[float | None] | None = None,
+    violations: list[Evidence] | None = None,
+    config: dict | None = None,
+) -> tuple[QUEUE, list[str]]:
+    """R-51 to R-56 over one finished case: which queue owns it, and why.
+
+    First match decides the queue; every match is recorded. The build pack asks
+    for both — the ladder is ordered, so a large loan with a poor grade is the
+    committee's on R-51 rather than an analyst's on R-52, but the grade is still
+    a reason the case is here and the record says "ALWAYS show why it landed".
+
+    `analyst` is not a rung on the delegation ladder. It is sub-delegation
+    review: a case below `branch_max` falls through R-51 and leaves this
+    function on one of the later rules, or on R-56 because INV-1 closes the
+    automatic path. Nothing returns an approval.
+
+    Args:
+        case: the finished L1 contract.
+        derived: L2 and L4 together.
+        confidences: each agent's V-30 score; `None` entries are unresolved
+            scores, which fail R-53 the same way a low one does.
+        violations: validation findings; only `fail` is a violation — a `skip`
+            is a missing line, not a broken invariant.
+        config: optional override, for tests that pin a threshold.
+    """
+    cfg = config or load_config(POLICY_CONFIG_PATH)
+    t = {k: v["value"] for k, v in cfg["thresholds"].items()}
+    authority = cfg["authority"]
+    amount = case.application.amount
+
+    reasons: list[str] = []
+    queue: QUEUE | None = None
+
+    def fires(rule: str, detail: str, destination: QUEUE) -> None:
+        nonlocal queue
+        reasons.append(f"{rule}: {detail}")
+        if queue is None:
+            queue = destination
+
+    if amount >= authority["branch_max"]["value"]:
+        fires("R-51", f"{amount:,}원 >= branch {authority['branch_max']['value']:,}원",
+              _by_amount(amount, authority))
+
+    grade = case.cb.corp_grade
+    if grade is not None and GRADE_ORDER.index(grade) >= GRADE_ORDER.index(t["grade_cutoff"]):
+        fires("R-52", f"grade {grade} at or below cutoff {t['grade_cutoff']}", "analyst")
+
+    # A score that could not be computed is not a high score. `None` fails here
+    # for the same reason an abstained ratio does not read as zero.
+    if confidences:
+        lowest = min((c for c in confidences if c is not None), default=None)
+        if lowest is None:
+            fires("R-53", "no agent confidence resolved", "analyst")
+        elif lowest < t["confidence_min"]:
+            fires("R-53", f"confidence {lowest:.2f} < {t['confidence_min']}", "analyst")
+
+    if failed := [v.name for v in (violations or []) if v.status == "fail"]:
+        fires("R-54", f"validation violations: {', '.join(failed)}", "analyst")
+
+    gap = derived.fin.vat_gap.value or {}
+    if breached := {fy: pct for fy, pct in gap.items() if pct > t["vat_gap_max_pct"]}:
+        worst = max(breached, key=breached.get)
+        fires("R-55", f"vat gap FY{worst} {breached[worst]}% > {t['vat_gap_max_pct']}%",
+              "analyst")
+
+    if not cfg["auto_approve"]["enabled"]:
+        fires("R-56", "automatic path closed at launch (INV-1)", "analyst")
+
+    # Unreachable while R-56 holds; kept so the ladder reads as the pack writes
+    # it, and so enabling the auto path is a config change rather than an edit.
+    return (queue or "analyst"), reasons

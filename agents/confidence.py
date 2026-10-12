@@ -11,11 +11,14 @@ only `input` counts against.
 """
 
 import re
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from eval.score import check
+
+from .utils import load_config
 
 from .schema import (
     CreditCase,
@@ -25,9 +28,12 @@ from .schema import (
     IndustryScreen,
 )
 
-# The manuscript's R-53 routing threshold (policy_config.yaml, TBD-owned).
-# Recorded so the number has one home; nothing here routes on it — §13.
-CONFIDENCE_MIN = 0.85
+# R-53's routing threshold moved to `policy_config.yaml` (thresholds.confidence_min)
+# once `tools.policy.route` began reading it. Re-exported here, not redefined,
+# because two copies of a threshold is the drift INV-4 exists to prevent.
+CONFIDENCE_MIN = load_config(
+    Path(__file__).resolve().parent.parent / "policy_config.yaml"
+)["thresholds"]["confidence_min"]["value"]
 
 
 class Evidence(BaseModel):

@@ -41,6 +41,21 @@ thresholds:
     source: fixture          # meta: "grade_cutoff BB"
     value: "BB"
 
+  # R-53's routing threshold. Not the bank's and not fitted to the fixtures: the
+  # build pack marks it "engineering-owned, tune via evals", which makes it the
+  # one number here we are licensed to move. Sweeping it traces the
+  # risk-coverage frontier, so it has its own provenance tag.
+  confidence_min:
+    source: engineering      # build pack R-50 series, policy_config sample
+    value: 0.85
+
+# R-56. Closed at launch by INV-1, so no case reaches the automatic path and a
+# clean one still lands on an analyst. The ceiling values stay unset rather than
+# drafted: TBD-E22 asks for them even though the path is disabled.
+auto_approve:
+  enabled: false
+  source: bank               # INV-1, stated
+
 authority:
   # A loan above a level goes to the level above it. branch_max is the bank's own
   branch_max:

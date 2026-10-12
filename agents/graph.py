@@ -25,14 +25,15 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
-from .confidence import Evidence
+from .confidence import AgentConfidence, Evidence, processing_confidence, risk_confidence
 from .inventory import load_case_input
 from .processing_agent import from_no_filing
 from .schema import CreditCase, Derived, DerivedFin
 from .tools.filtering import check_tenor
-from .tools.policy import POLICY_CONFIG_PATH, check_policy
+from .tools.policy import POLICY_CONFIG_PATH, check_policy, route as route_case
 from .tools.ratios import derive_fin, derive_risk
 from .utils import load_config
+from eval.score import check as check_invariants
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,7 +75,15 @@ class Recommendation(BaseModel):
 
     verdict: Literal["fail", "conditional"]
     reason: str
+    # Two different claims, deliberately both kept. `route` is the authority
+    # tier that owns an amount of this size — R-51's ladder, and what the judge
+    # is asked for. `queue` is where the case actually goes under the whole
+    # R-50 series, which includes `analyst`: sub-delegation review, not a rung
+    # on the ladder. Collapsing them would hide every escalation that is not
+    # about size.
     route: Literal["branch", "hq", "credit_committee"]
+    queue: Literal["analyst", "branch", "hq", "credit_committee"]
+    routing_reason: list[str] = Field(default_factory=list)
     unevaluated: list[str] = Field(default_factory=list)
 
 
@@ -102,6 +111,8 @@ class CaseState(BaseModel):
     asked: bool = False
     findings: list[Evidence] = Field(default_factory=list)
     flags: list[Evidence] = Field(default_factory=list)
+    violations: list[Evidence] = Field(default_factory=list)
+    confidences: list[AgentConfidence] = Field(default_factory=list)
     recommendation: Recommendation | None = None
     judged: ModelRecommendation | None = None
     decisions: list[Decision] = Field(default_factory=list)
@@ -223,6 +234,29 @@ def _unevaluated(derived: Derived) -> list[str]:
     return missing
 
 
+def validate(state: CaseState) -> dict:
+    """Agent 4 — the balance-sheet invariants over every fiscal year.
+
+    `skip` is kept alongside `fail`: a missing line is not a broken invariant,
+    and R-54 must not escalate a case for an absence it can already see.
+    """
+    found: list[Evidence] = []
+    for statement in state.case.fin.statements:
+        items = {k: v.model_dump() for k, v in statement.balance_sheet if v is not None}
+        for invariant in check_invariants(items):
+            found.append(Evidence(name=f"FY{statement.fy}:{invariant.name}",
+                                  status=invariant.status, detail=invariant.detail))
+    return {"violations": found}
+
+
+def confidence(state: CaseState) -> dict:
+    """V-30 per agent. INV-3 requires it on every output; R-53 routes on it."""
+    return {"confidences": [
+        processing_confidence(state.case, state.fin),
+        risk_confidence(state.derived.collateral, state.derived.limit),
+    ]}
+
+
 def recommend(state: CaseState) -> dict:
     """Stage 5's recommendation and routing reason, from the flags alone.
 
@@ -246,11 +280,18 @@ def recommend(state: CaseState) -> dict:
     if unevaluated:
         reason += f". Unevaluated: {', '.join(unevaluated)}"
 
+    queue, routing_reason = route_case(
+        state.case, state.derived,
+        confidences=[report.confidence for report in state.confidences],
+        violations=state.violations,
+    )
     return {
         "recommendation": Recommendation(
             verdict=verdict,
             reason=reason,
             route=_route(state.case.application.amount),
+            queue=queue,
+            routing_reason=routing_reason,
             unevaluated=unevaluated,
         )
     }
@@ -350,6 +391,8 @@ def build() -> StateGraph:
         ("officer", officer),
         ("risk", risk),
         ("policy", policy),
+        ("validate", validate),
+        ("confidence", confidence),
         ("recommend", recommend),
         ("judge", judge),
         ("gate", gate),
@@ -362,7 +405,9 @@ def build() -> StateGraph:
     g.add_edge("filters", "officer")
     g.add_edge("officer", "risk")
     g.add_edge("risk", "policy")
-    g.add_edge("policy", "recommend")
+    g.add_edge("policy", "validate")
+    g.add_edge("validate", "confidence")
+    g.add_edge("confidence", "recommend")
     g.add_edge("recommend", "judge")
     g.add_edge("judge", "gate")
     g.add_edge("gate", END)
