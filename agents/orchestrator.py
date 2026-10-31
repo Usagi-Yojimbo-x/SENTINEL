@@ -12,6 +12,7 @@ the form, DART, and the statements read from ACODE — is free.
 import sys
 from pathlib import Path
 
+from .inventory import case_dir as case_folder
 from .confidence import (
     CONFIDENCE_MIN,
     AgentConfidence,
@@ -80,8 +81,8 @@ DEFAULT_CASE = REPO_ROOT / "Raw Files" / "C-2026-000101"
 if __name__ == "__main__":
     # Case1 and Case2 carry filings and no `no_filing` block; `process` raises
     # on them.
-    case_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE
-    case, derived, confidences, findings = run(case_dir)
+    folder = case_folder(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE
+    case, derived, confidences, findings = run(folder)
 
     print()
     print(f"{case.corp.corp_name}  ({case.corp.reg_number})")

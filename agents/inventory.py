@@ -15,6 +15,21 @@ RAW_DIR = REPO_ROOT / "Raw Files"
 CASE_INPUT = "case_input.json"
 
 
+def case_dir(named: str | Path) -> Path:
+    """One case folder, named either by its case id or by a path to it.
+
+    Here rather than in each `__main__` because the entry points disagreed about
+    which they took, and the failure was quiet in the worst way: a bare
+    `C-2026-S1-L0` built as `Path(...)` resolves against the current directory,
+    so `load_case_input` reported a missing `case_input.json` under the repo root
+    instead of saying the folder was wrong. A name with no directory part is a
+    case id and belongs under `RAW_DIR`; anything else is a path and is left
+    alone, so `Raw Files/C-...` and an absolute path both still work.
+    """
+    path = Path(named)
+    return RAW_DIR / path if path.parent == Path(".") else path
+
+
 def load_case_input(case_dir: Path) -> CaseInput:
     """Read and validate one case's filled form."""
     path = case_dir.resolve() / CASE_INPUT

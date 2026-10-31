@@ -18,7 +18,7 @@ from typing import TypeVar
 from pydantic import BaseModel
 
 from .confidence import Evidence
-from .inventory import load_case_input
+from .inventory import case_dir as case_folder, load_case_input
 from .schema import (
     FORM_SOURCE,
     BalanceSheet,
@@ -251,6 +251,5 @@ DEFAULT_CASE = REPO_ROOT / "Raw Files" / "C-2026-000101"
 
 
 if __name__ == "__main__":
-    case_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE
-    out = process(case_dir)
+    out = process(case_folder(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CASE)
     print(out.case.model_dump_json(indent=2, exclude_none=False))
