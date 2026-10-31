@@ -26,10 +26,11 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
 from .confidence import AgentConfidence, Evidence, processing_confidence, risk_confidence
-from .inventory import load_case_input
+from .inventory import case_dir as case_folder, load_case_input
 from .processing_agent import from_no_filing
-from .schema import CreditCase, Derived, DerivedFin
+from .schema import AccountEvents, CreditCase, Derived, DerivedFin
 from .tools.filtering import check_tenor
+from .tools.monitoring import check_events
 from .tools.policy import POLICY_CONFIG_PATH, check_policy, route as route_case
 from .tools.ratios import derive_fin, derive_risk
 from .utils import load_config
@@ -48,6 +49,9 @@ with open(Path(__file__).resolve().parent / "industry_config.yml") as f:
 MODEL = config.get("chat_model") or config["model"]
 
 OUTCOMES = ("approve", "conditional", "return", "decline")
+# The outcomes that put a loan on the books, and so the only ones watched.
+GRANTED = ("approve", "conditional")
+ACCOUNT_EVENTS = "account_events.json"
 
 # The judge is off unless asked for: it is the only node that bills, and the
 # rest of this graph is arithmetic that must stay free to run on all 13 cases.
@@ -59,6 +63,7 @@ class Decision(BaseModel):
 
     outcome: Literal["approve", "conditional", "return", "decline"]
     note: str = ""
+    review_type: Literal["origination", "post_lending"] = "origination"
     at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
 
@@ -116,6 +121,9 @@ class CaseState(BaseModel):
     recommendation: Recommendation | None = None
     judged: ModelRecommendation | None = None
     decisions: list[Decision] = Field(default_factory=list)
+    watch_as_of: str | None = None
+    alerts: list[Evidence] = Field(default_factory=list)
+    reentry: bool = False
 
 
 def intake(state: CaseState) -> dict:
@@ -126,7 +134,8 @@ def intake(state: CaseState) -> dict:
             f"{state.case_dir} has no `no_filing` block: the filing and DART "
             "paths are archived, so every case must carry its own figures"
         )
-    return {"case": from_no_filing(form, form.as_of)}
+    # A re-run is a fresh origination: the monitoring clock starts again.
+    return {"case": from_no_filing(form, form.as_of), "watch_as_of": None, "reentry": False}
 
 
 def ratios(state: CaseState) -> dict:
@@ -365,6 +374,7 @@ def gate(state: CaseState) -> dict:
     The payload is what stage 6 is owed: the flags and the figures. No
     recommendation, because nothing here makes one (§13).
     """
+    review = "post_lending" if state.reentry else "origination"
     answer = interrupt(
         {
             "kind": "gate",
@@ -376,13 +386,49 @@ def gate(state: CaseState) -> dict:
             "findings": [f.model_dump() for f in state.findings],
             "derived": state.derived.model_dump(),
             "outcomes": list(OUTCOMES),
+            "review_type": review,
+            "alerts": [a.model_dump() for a in state.alerts],
         }
     )
-    return {"decisions": [*state.decisions, Decision.model_validate(answer)]}
+    # Stamped here, not taken from the caller: which review this was is the
+    # graph's fact, and the API's resume value carries the default.
+    decision = Decision.model_validate({**answer, "review_type": review})
+    return {"decisions": [*state.decisions, decision]}
+
+
+def monitor(state: CaseState) -> dict:
+    """Stage 7 — the R-70 triggers over the account events up to `watch_as_of`.
+
+    Does nothing until the clock is moved (`watch`). Only an alert not raised
+    before sends the case back to the gate.
+    """
+    path = state.case_dir / ACCOUNT_EVENTS
+    if state.watch_as_of is None or not path.exists():
+        return {"reentry": False}
+
+    events = AccountEvents.model_validate_json(path.read_text()).events
+    new = [a for a in check_events(state.case, events, state.watch_as_of)
+           if a not in state.alerts]
+    return {
+        "alerts": [*state.alerts, *new],
+        "reentry": any(a.status == "warn" for a in new),
+    }
+
+
+def _after_gate(state: CaseState) -> str:
+    """Only a loan that was granted is watched."""
+    granted = bool(state.decisions) and state.decisions[-1].outcome in GRANTED
+    return "monitor" if granted else END
+
+
+def _after_monitor(state: CaseState) -> str:
+    """A new alert is the build pack's EWS_ALERT -> PENDING_HUMAN_REVIEW edge."""
+    return "gate" if state.reentry else END
 
 
 def build() -> StateGraph:
-    """Stages 0 to 6 in order. One linear chain; nothing branches yet."""
+    """Stages 0 to 7. Linear to the gate; a granted loan then loops through
+    monitoring and back to the gate on each new alert."""
     g = StateGraph(CaseState)
     for name, node in (
         ("intake", intake),
@@ -396,6 +442,7 @@ def build() -> StateGraph:
         ("recommend", recommend),
         ("judge", judge),
         ("gate", gate),
+        ("monitor", monitor),
     ):
         g.add_node(name, node)
 
@@ -410,7 +457,8 @@ def build() -> StateGraph:
     g.add_edge("confidence", "recommend")
     g.add_edge("recommend", "judge")
     g.add_edge("judge", "gate")
-    g.add_edge("gate", END)
+    g.add_conditional_edges("gate", _after_gate, ["monitor", END])
+    g.add_conditional_edges("monitor", _after_monitor, ["gate", END])
     return g
 
 
@@ -442,6 +490,28 @@ def history(case_dir: Path) -> list[Decision]:
     """Every decision logged against this case, oldest first."""
     snapshot = GRAPH.get_state({"configurable": {"thread_id": case_dir.name}})
     return CaseState.model_validate(snapshot.values).decisions if snapshot.values else []
+
+
+def watch(case_dir: Path, as_of: str, graph=None) -> dict | None:
+    """Move a decided case's clock to `as_of` and run its monitoring triggers.
+
+    Returns the gate's payload if an alert sent the case back, else None.
+    `as_node="gate"` resumes from the gate's own exit, so the loan is watched
+    without re-running stages 0 to 5.
+    """
+    graph = graph or GRAPH
+    config = {"configurable": {"thread_id": case_dir.name}}
+    snapshot = graph.get_state(config)
+    if snapshot.next:
+        raise ValueError(f"{case_dir.name} is waiting at {snapshot.next[0]}; decide it first")
+    decided = CaseState.model_validate(snapshot.values).decisions if snapshot.values else []
+    if not decided or decided[-1].outcome not in GRANTED:
+        raise ValueError(f"{case_dir.name} has no granted loan to watch")
+
+    graph.update_state(config, {"watch_as_of": as_of}, as_node="gate")
+    result = graph.invoke(None, config=config)
+    paused = result.get("__interrupt__")
+    return paused[0].value if paused else None
 
 
 def _ask_inputs(needs: dict) -> dict:
@@ -529,7 +599,7 @@ def run(case_dir: Path) -> CaseState:
 
 if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "C-2026-000101"
-    state = run(REPO_ROOT / "Raw Files" / name)
+    state = run(case_folder(name))
     print("\ndecision log:")
     for d in state.decisions:
         print(f"  {d.at}  {d.outcome}" + (f" — {d.note}" if d.note else ""))

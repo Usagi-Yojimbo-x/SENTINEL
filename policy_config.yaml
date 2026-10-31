@@ -5,8 +5,8 @@
 #   inferred  — derived by fitting the 13 fixture cases. A guess with evidence.
 #               Every one of these is a question for the bank.
 
-version: "0.1"
-as_of: "2026-09-20"
+version: "0.2"
+as_of: "2026-10-30"
 
 tenor_max_months:
   source: bank
@@ -83,3 +83,15 @@ exclusions:
   negative_operating_income_suppresses_coverage: true
   hq_authority_suppresses_branch: true
   guarantee_exempts_grade_cutoff: true
+
+# R-70 series: post-execution monitoring (build pack). An alert sends a granted
+# loan back to an analyst; it never changes the loan itself.
+monitoring:
+  payment_overdue_days:
+    source: bank             # build pack R-71: "payment overdue >= 1 day"
+    value: 1
+  revenue_drop_pct:
+    # TBD-E23. Unset rather than drafted, like the auto-approve ceilings: R-72
+    # abstains until the bank gives the number.
+    source: bank
+    value: null

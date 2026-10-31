@@ -970,3 +970,33 @@ class CaseInput(BaseModel):
         # TBD-E12 — a policy input to V-27, not a variable of its own.
         json_schema_extra={"code": "—", "path": "exposure.caps"},
     )
+
+
+# --- Stage 7: after the decision ----------------------------------------------
+# There is no live account feed, so every event is typed into a file beside the
+# form and stamped as such — a keyed payment cannot claim a bank system as its
+# origin. Read only by `tools/monitoring.py`.
+
+ACCOUNT_EVENTS_SOURCE = "form:account_events.json"
+
+
+class AccountEvent(BaseModel):
+    """One dated event on a granted loan's account — the R-70 series' input."""
+
+    kind: Literal["payment", "revenue", "tax_arrears", "cb_delinquency"]
+    on: str = Field(description="When it happened; for a payment, the due date. " + DATE_FORMAT)
+    amount: int | None = Field(default=None, ge=0, description="In 원.")
+    paid_on: str | None = Field(
+        default=None,
+        description="Payments only: when it was paid, or null while unpaid. " + DATE_FORMAT,
+    )
+    fy: int | None = Field(
+        default=None, description="Revenue (매출) only: the fiscal year `amount` covers."
+    )
+    source: Literal["form:account_events.json"] = ACCOUNT_EVENTS_SOURCE
+
+
+class AccountEvents(BaseModel):
+    """`Raw Files/<case>/account_events.json`."""
+
+    events: list[AccountEvent]
