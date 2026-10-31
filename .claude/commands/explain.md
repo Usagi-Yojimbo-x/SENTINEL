@@ -38,7 +38,7 @@ Rules for the gloss:
 After the block, add at most three bullets under `**Non-obvious:**` for lines
 where the code looks wrong but is right — an abstention that must not be a zero,
 a guard that exists for one specific failure, an ordering that matters. This
-repo's comments already work that way (`CLAUDE.md`, Conventions), so a line that
+repo's comments already work that way (`AGENTS.md`, Conventions), so a line that
 carries such a comment is a candidate; a line that *needs* one and lacks it is a
 better one.
 

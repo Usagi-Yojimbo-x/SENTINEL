@@ -29,7 +29,9 @@ context_docs
 # Symlinks into .venv — Streamlit ships developing-with-streamlit inside its own
 # package. Committing the link would point at a gitignored virtualenv and break
 # on every other checkout; committing the target would vendor a dependency's file.
-.agents
+# Only the skills dirs: .agents/ is also where Antigravity reads rules from, and
+# ignoring the whole folder would drop those without saying so.
+.agents/skills
 .claude/skills
 
 # files
@@ -41,3 +43,9 @@ WORKLOG.md
 id_rsa
 tests/ideas.ipynb
 scratch.py
+# Research observations about the analyst — kept apart from the case record on
+# purpose (api/events.py), so never shipped with the code.
+cache/events/
+
+# Word's lock files while a .docx is open.
+~$*
