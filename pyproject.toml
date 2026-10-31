@@ -1,7 +1,7 @@
 [project]
 name = "sentinel"
 version = "0.1.0"
-description = "Add your description here"
+description = "A credit-review pipeline that computes every figure in code and leaves every decision to a human analyst."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
