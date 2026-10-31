@@ -49,3 +49,9 @@ cache/events/
 
 # Word's lock files while a .docx is open.
 ~$*
+
+# agent instructions stay local
+AGENTS.md
+CLAUDE.md
+.agents/
+.claude/

@@ -106,7 +106,6 @@ Not built, or not yet usable:
 ## Documentation
 
 - [`PROJECT_SPEC.md`](PROJECT_SPEC.md): the as-built specification and the list of what is deliberately not built.
-- [`AGENTS.md`](AGENTS.md): operating notes for working in the repository, including the cost rules.
 - [`docs/related-work/`](docs/related-work/): the systems the manuscript compares against.
 
 ## Licence
