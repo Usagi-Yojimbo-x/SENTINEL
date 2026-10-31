@@ -1,0 +1,445 @@
+{% extends "base.html" %}
+{% block title %}{{ case_id }} — Sentinel{% endblock %}
+
+{% macro fact(label, value) %}
+  <div class="px-3 py-2 border-r border-b border-neutral-200 dark:border-neutral-800">
+    <div class="text-xs text-neutral-500 dark:text-neutral-400">{{ label }}</div>
+    <div class="mt-0.5 tabular-nums">{{ value }}</div>
+  </div>
+{% endmacro %}
+
+{% macro money(v) %}{% if v is none %}<span class="text-neutral-400">—</span>{% else %}{{ "{:,}".format(v) }}{% endif %}{% endmacro %}
+
+{% block content %}
+<div class="max-w-[1400px] mx-auto px-4 py-6">
+
+  <a href="/" class="text-sm text-neutral-500 dark:text-neutral-400 hover:text-accent">← All cases</a>
+
+  <div class="mt-2 flex items-baseline justify-between gap-4 flex-wrap">
+    <div>
+      <h1 class="text-xl font-semibold tracking-tight">
+        {% if summary %}{{ payload.case if payload else case_id }}{% else %}{{ case_id }}{% endif %}
+      </h1>
+      <p class="mono text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+        {{ case_id }}{% if summary %} · industry (업종) {{ summary.industry }} · {{ summary.age }} in business{% endif %}
+      </p>
+    </div>
+    {% if code in ('gate', 'inputs') %}
+      <span class="px-2 py-0.5 text-xs bg-accent text-white">{{ words }}</span>
+    {% else %}
+      <span class="text-sm text-neutral-500 dark:text-neutral-400">{{ words }}</span>
+    {% endif %}
+  </div>
+
+{% if code == 'inputs' %}
+  <div class="mt-5 border border-neutral-200 dark:border-neutral-800">
+    <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">
+      The bank’s own figures are missing
+    </div>
+    <div class="p-4">
+      <p class="text-sm text-neutral-600 dark:text-neutral-300 max-w-2xl">
+        These are policy figures, not the applicant’s. Leave a field blank and it stays
+        blank — a recognition ratio (담보인정비율) with no value leaves the collateral
+        unvalued, and a lending limit (여신한도) with no value leaves its headroom
+        unevaluated. Nothing defaults to a permissive number.
+      </p>
+      {% for kind, needs in (payload.needs or {}).items() %}
+        <p class="mt-2 text-sm">Asked for <span class="mono text-xs">{{ kind }}</span>: {{ needs | join(', ') }}</p>
+      {% endfor %}
+
+      <form method="post" action="/cases/{{ case_id }}/inputs" class="mt-4 space-y-4 max-w-3xl">
+
+        <label class="block">
+          <span class="text-sm">Recognition ratio (담보인정비율)</span>
+          <input name="ratios" type="text" autocomplete="off" spellcheck="false"
+                 value="{{ entered.ratios or '' }}" placeholder="부동산=0.60"
+                 aria-describedby="ratios-help{% if errors.ratios %} ratios-error{% endif %}"
+                 class="mt-1 w-full h-10 px-3 bg-white dark:bg-neutral-900 border tabular-nums focus:outline-none focus:ring-2 focus:ring-accent
+                        {% if errors.ratios %}border-red-600{% else %}border-neutral-300 dark:border-neutral-700{% endif %}">
+          <span id="ratios-help" class="block mt-1 text-xs text-neutral-500">kind=ratio, comma separated. 0.60 or 60% both read.</span>
+          {% if errors.ratios %}<span id="ratios-error" class="block mt-1 text-xs text-red-700 dark:text-red-400">{{ errors.ratios }}</span>{% endif %}
+        </label>
+
+        {% for field, label in [("cap_single", "Single-borrower limit (동일인 한도)"), ("cap_group", "Group limit (동일차주 한도)")] %}
+        {% set unit_field = field ~ "_unit" %}
+        {% set chosen = entered[unit_field] if entered[unit_field] else "억" %}
+        <div>
+          <label for="{{ field }}" class="text-sm">{{ label }}</label>
+          <div class="mt-1 flex">
+            <input id="{{ field }}" name="{{ field }}" type="text" inputmode="decimal" autocomplete="off"
+                   value="{{ entered[field] or '' }}" placeholder="50"
+                   data-amount data-readback="{{ field }}-readback"
+                   aria-describedby="{{ field }}-readback{% if errors[field] %} {{ field }}-error{% endif %}"
+                   class="w-48 h-10 px-3 bg-white dark:bg-neutral-900 border border-r-0 tabular-nums text-right focus:outline-none focus:ring-2 focus:ring-accent
+                          {% if errors[field] %}border-red-600{% else %}border-neutral-300 dark:border-neutral-700{% endif %}">
+            <select name="{{ unit_field }}" data-unit-for="{{ field }}" aria-label="Unit for {{ label }}"
+                    class="h-10 px-2 bg-neutral-50 dark:bg-neutral-900 border focus:outline-none focus:ring-2 focus:ring-accent
+                           {% if errors[field] %}border-red-600{% else %}border-neutral-300 dark:border-neutral-700{% endif %}">
+              <option value="억" {% if chosen == "억" %}selected{% endif %}>억</option>
+              <option value="만" {% if chosen == "만" %}selected{% endif %}>만</option>
+              <option value="원" {% if chosen == "원" %}selected{% endif %}>원</option>
+            </select>
+            <output id="{{ field }}-readback" for="{{ field }}" aria-live="polite"
+                    class="ml-3 self-center text-sm tabular-nums text-neutral-600 dark:text-neutral-300"></output>
+          </div>
+          {% if errors[field] %}<span id="{{ field }}-error" class="block mt-1 text-xs text-red-700 dark:text-red-400">{{ errors[field] }}</span>{% endif %}
+        </div>
+        {% endfor %}
+
+        <p class="text-xs text-neutral-500 dark:text-neutral-400">
+          Enter the figure in the unit you read it in — 50억 rather than ten digits of 원.
+          The 원 figure is echoed back beside each box; check it before continuing.
+        </p>
+
+        <button data-pending="Continuing…" class="h-10 px-5 bg-accent text-white hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent">
+          Continue the case
+        </button>
+      </form>
+    </div>
+  </div>
+{% endif %}
+
+{% if summary %}
+  {# --- the loan, first, because every flag below is a flag on this ------- #}
+  <div class="mt-5 border-t border-l border-neutral-200 dark:border-neutral-800 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+    {{ fact("Amount requested", summary.amount) }}
+    {{ fact("Purpose (자금용도)", summary.purpose) }}
+    {{ fact("Tenor", summary.tenor) }}
+    {{ fact("Secured by", summary.loan_type) }}
+    {{ fact("New or renewal", summary.request_type) }}
+    {{ fact("Credit grade (기업신용등급)", summary.grade) }}
+    {{ fact("Existing borrowings (기존 여신)", summary.existing) }}
+    {{ fact("Affiliate exposure (계열 여신)", summary.group) }}
+    {{ fact("Single-borrower limit", summary.cap_single) }}
+    {{ fact("Group limit", summary.cap_group) }}
+    {{ fact("Tax arrears (체납)", summary.arrears) }}
+    {{ fact("CEO delinquency (연체)", summary.ceo_overdue) }}
+  </div>
+  {% if summary.purpose_text %}
+    <p class="mt-2 text-sm text-neutral-600 dark:text-neutral-300">{{ summary.purpose_text }}</p>
+  {% endif %}
+{% endif %}
+
+<div class="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+  <div class="lg:col-span-2 space-y-6">
+
+    {% if recommendation %}
+    {# --- why it is here, and what is proposed -------------------------- #}
+    <section class="border border-neutral-200 dark:border-neutral-800
+                    {% if recommendation.verdict == 'fail' %}border-l-4 border-l-red-600{% endif %}">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 flex items-baseline justify-between gap-3 flex-wrap">
+        <span class="font-medium">Proposal — {{ recommendation.verdict }}</span>
+        <span class="text-sm text-neutral-500 dark:text-neutral-400">
+          goes to <strong class="font-medium text-neutral-900 dark:text-neutral-100">{{ recommendation.queue }}</strong>
+          · authority for this amount: {{ recommendation.route }}
+        </span>
+      </div>
+      <div class="p-4">
+        <p class="text-sm">{{ recommendation.reason }}</p>
+        {% if recommendation.verdict == 'fail' %}
+          <p class="mt-2 text-sm text-neutral-600 dark:text-neutral-300">
+            A breached lending limit is a regulatory constraint and the only thing the
+            system may call a failure. Everything else is raised as conditional — the
+            system never approves.
+          </p>
+        {% endif %}
+        {% if recommendation.unevaluated %}
+          <p class="mt-2 text-sm text-neutral-600 dark:text-neutral-300">
+            Could not be evaluated: <span class="mono text-xs">{{ recommendation.unevaluated | join(', ') }}</span>.
+            Unevaluated is not zero.
+          </p>
+        {% endif %}
+
+        <div class="mt-4 pt-3 border-t border-neutral-200 dark:border-neutral-800">
+          {% if recommendation.predates_routing %}
+          <p class="text-sm text-neutral-600 dark:text-neutral-300">
+            This case was run before the routing rules (R-51…R-56) existed, so it carries
+            no routing reason. Re-run it to route it under the current rules.
+          </p>
+          {% else %}
+          <div class="text-xs text-neutral-500 dark:text-neutral-400">Why this case reached you</div>
+          <ul class="mt-1.5 space-y-1">
+            {% for reason in recommendation.routing_reason %}
+              <li class="mono text-xs">{{ reason }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if flags %}
+    {# --- flags, read as sentences, with the code secondary ------------- #}
+    <section class="border border-neutral-200 dark:border-neutral-800">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">
+        Policy flags — {{ flags | length }}
+      </div>
+      <ul>
+        {% for flag in flags %}
+          <li class="px-4 py-2.5 border-b last:border-b-0 border-neutral-100 dark:border-neutral-900">
+            <div class="tabular-nums break-words">{{ flag.detail }}</div>
+            <div class="mono text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">{{ flag.name }}</div>
+          </li>
+        {% endfor %}
+      </ul>
+      <p class="px-4 py-2 text-xs text-neutral-500 dark:text-neutral-400 border-t border-neutral-200 dark:border-neutral-800">
+        A flag is an observation, not a verdict. Whether a crossed line declines this loan is yours to judge.
+      </p>
+    </section>
+    {% endif %}
+
+    {% if statements %}
+    {# --- the figures every ratio divides ------------------------------- #}
+    <section class="border border-neutral-200 dark:border-neutral-800">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">
+        Financial statements — 원
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[700px] text-sm tabular-nums">
+          <thead class="text-right text-xs text-neutral-500 dark:text-neutral-400">
+            <tr class="border-b border-neutral-200 dark:border-neutral-800">
+              <th scope="col" class="px-3 py-2 text-left font-medium">FY</th>
+              <th scope="col" class="px-3 py-2 font-medium">Revenue (매출액)</th>
+              <th scope="col" class="px-3 py-2 font-medium">VAT base (과세표준)</th>
+              <th scope="col" class="px-3 py-2 font-medium">Operating income (영업이익)</th>
+              <th scope="col" class="px-3 py-2 font-medium">Interest (이자비용)</th>
+              <th scope="col" class="px-3 py-2 font-medium">Liabilities (부채총계)</th>
+              <th scope="col" class="px-3 py-2 font-medium">Equity (자본총계)</th>
+            </tr>
+          </thead>
+          <tbody class="text-right">
+          {% for row in statements %}
+            <tr class="border-b last:border-b-0 border-neutral-100 dark:border-neutral-900">
+              <td class="px-3 py-2 text-left">{{ row.fy }}</td>
+              <td class="px-3 py-2">{{ money(row.revenue) }}</td>
+              <td class="px-3 py-2">{{ money(row.vat_revenue) }}</td>
+              <td class="px-3 py-2 {% if row.operating_income is not none and row.operating_income < 0 %}text-red-700 dark:text-red-400{% endif %}">{{ money(row.operating_income) }}</td>
+              <td class="px-3 py-2">{{ money(row.interest_expense) }}</td>
+              <td class="px-3 py-2">{{ money(row.liabilities) }}</td>
+              <td class="px-3 py-2">{{ money(row.equity) }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if derived %}
+    {# --- computed values, always visible; the reason is the audit trail - #}
+    <section class="border border-neutral-200 dark:border-neutral-800">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">
+        Calculated values
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[640px] text-sm">
+          <tbody>
+          {% for row in derived %}
+            <tr class="border-b last:border-b-0 border-neutral-100 dark:border-neutral-900">
+              <td class="px-3 py-2 mono text-xs align-top whitespace-nowrap text-neutral-600 dark:text-neutral-300">{{ row.name }}</td>
+              <td class="px-3 py-2 tabular-nums align-top whitespace-nowrap {% if row.value is none %}text-neutral-400{% endif %}">
+                {% if row.value is none %}unevaluated{% else %}{{ row.value }}{% endif %}
+              </td>
+              <td class="px-3 py-2 text-neutral-600 dark:text-neutral-300 align-top break-words">{{ row.reason }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {# --- secondary detail. Opening these is the verification measure. --- #}
+    {% if collateral or guarantee %}
+    <details class="border border-neutral-200 dark:border-neutral-800" data-panel="security">
+      <summary class="px-4 py-2.5 cursor-pointer bg-neutral-50 dark:bg-neutral-900 font-medium hover:text-accent">
+        Collateral and guarantee detail
+      </summary>
+      <div class="p-4 space-y-3 text-sm">
+        {% for row in collateral %}
+          <div class="tabular-nums">
+            <span class="font-medium">{{ row.kind }}</span> —
+            appraised (감정평가액) {{ row.appraised }},
+            recognition ratio (담보인정비율) {{ row.ratio }},
+            prior liens (선순위채권) {{ row.liens }}
+          </div>
+        {% endfor %}
+        {% if guarantee %}
+          {% for row in guarantee.rows %}
+            <div class="tabular-nums">
+              <span class="font-medium">{{ row.provider }}</span> —
+              {{ row.kind }}, {{ row.amount }}{% if row.beneficiary != '—' %}, to {{ row.beneficiary }}{% endif %}
+            </div>
+          {% endfor %}
+          <div class="tabular-nums">
+            {% if guarantee.total %}Total (합계) {{ guarantee.total }}. {% endif %}
+            {% if guarantee.coverage_ratio %}Covers {{ guarantee.coverage_ratio }} of the request (보증비율). {% endif %}
+            {% if guarantee.verified is none %}Not checked with the issuer.
+            {% elif guarantee.verified %}Confirmed with the issuer.
+            {% else %}<strong class="text-red-700 dark:text-red-400">Not confirmed with the issuer.</strong>{% endif %}
+          </div>
+          {% if guarantee.ceo_personal_guarantee or guarantee.ceo_collateral %}
+            <div>
+              {% if guarantee.ceo_personal_guarantee %}대표이사 연대보증 — the owner’s personal credit is tied to this loan.{% endif %}
+              {% if guarantee.ceo_collateral %} 대표이사 개인 자산이 담보로 제공.{% endif %}
+            </div>
+          {% endif %}
+          {% if guarantee.note %}<p class="text-neutral-600 dark:text-neutral-300">{{ guarantee.note }}</p>{% endif %}
+        {% endif %}
+        {% if not collateral and not guarantee %}
+          <p class="text-neutral-500">Nothing secures this loan.</p>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+
+    {% if payload and payload.judged %}
+    <details class="border border-neutral-200 dark:border-neutral-800" data-panel="model_opinion">
+      <summary class="px-4 py-2.5 cursor-pointer bg-neutral-50 dark:bg-neutral-900 font-medium hover:text-accent">
+        Second opinion from the model
+      </summary>
+      <div class="p-4 text-sm">
+        <p>{{ payload.judged.verdict }} → {{ payload.judged.route }}</p>
+        <p class="mt-1 text-neutral-600 dark:text-neutral-300">{{ payload.judged.reason }}</p>
+        <p class="mt-2 text-xs text-neutral-500">
+          Produced beside the deterministic proposal, not instead of it, and given only
+          the figures above — it holds no operand it could recombine.
+        </p>
+      </div>
+    </details>
+    {% endif %}
+
+    {% if payload and payload.findings %}
+    <details class="border border-neutral-200 dark:border-neutral-800" data-panel="findings">
+      <summary class="px-4 py-2.5 cursor-pointer bg-neutral-50 dark:bg-neutral-900 font-medium hover:text-accent">
+        Intake findings — {{ payload.findings | length }}
+      </summary>
+      <div class="p-4 space-y-2 text-sm">
+        {% for f in payload.findings %}
+          <div><span class="mono text-xs">{{ f.name }}</span> [{{ f.status }}] {{ f.detail or '' }}</div>
+        {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+
+    {% if history %}
+    <section class="border border-neutral-200 dark:border-neutral-800">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">Decision log</div>
+      {% for d in history %}
+        <div class="px-4 py-2.5 border-b last:border-b-0 border-neutral-100 dark:border-neutral-900 text-sm">
+          <span class="font-medium">{{ d.outcome }}</span>
+          <span class="mono text-xs text-neutral-500 dark:text-neutral-400 ml-2">{{ d.at }}</span>
+          {% if d.note %}<div class="mt-1 text-neutral-600 dark:text-neutral-300 break-words">{{ d.note }}</div>{% endif %}
+        </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+  </div>
+
+  {# --- the decision ---------------------------------------------------- #}
+  <aside class="lg:sticky lg:top-16">
+    {% if code == 'gate' %}
+    <div class="border border-neutral-200 dark:border-neutral-800">
+      <div class="px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 font-medium">Your decision</div>
+      <form method="post" action="/cases/{{ case_id }}/decide" class="p-4">
+        <fieldset>
+          <legend class="sr-only">Outcome</legend>
+          {% for outcome in outcomes %}
+            <label class="flex items-center gap-2.5 h-10 px-2 -mx-2 cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-900">
+              <input type="radio" name="outcome" value="{{ outcome }}" required class="accent-accent">
+              <span>{{ outcome }}</span>
+            </label>
+          {% endfor %}
+        </fieldset>
+        <label class="block mt-3">
+          <span class="text-sm">Note <span class="text-neutral-500">(your words, recorded as yours)</span></span>
+          <textarea name="note" rows="5" autocomplete="off" placeholder="Why you decided this…"
+                    class="mt-1 w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-sm focus:outline-none focus:ring-2 focus:ring-accent"></textarea>
+        </label>
+        <button data-pending="Recording…" class="mt-3 w-full h-10 bg-accent text-white font-medium hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent">
+          Record decision
+        </button>
+      </form>
+      {% if checks.panels_opened %}
+        <p class="px-4 pb-3 text-xs text-neutral-500 dark:text-neutral-400">
+          Evidence opened: {{ checks.panels_opened | join(', ') }}
+        </p>
+      {% endif %}
+    </div>
+    {% elif code == 'new' %}
+    <div class="border border-neutral-200 dark:border-neutral-800 p-4">
+      <p class="text-sm">This case has not been run through the pipeline yet.</p>
+      <form method="post" action="/cases/{{ case_id }}/open" class="mt-3">
+        <button data-pending="Running…" class="h-10 px-5 bg-accent text-white font-medium hover:bg-accent/90">Run this case</button>
+      </form>
+    </div>
+    {% elif code == 'decided' %}
+    <div class="border border-neutral-200 dark:border-neutral-800 p-4">
+      <p class="text-sm">
+        Decided, and shown as it was left. Re-running would rebuild the case from the
+        file and discard the figures supplied during the run.
+      </p>
+    </div>
+    {% endif %}
+  </aside>
+</div>
+</div>
+
+<script>
+  const SCALE = { '원': 1, '만': 10000, '억': 100000000 };
+
+  function echo(input) {
+    const unit = document.querySelector(`[data-unit-for="${input.id}"]`);
+    const out = document.getElementById(input.dataset.readback);
+    if (!out) return;
+    const text = input.value.trim();
+    if (!text) { out.textContent = ''; return; }
+    const match = text.match(/^([0-9][0-9,]*(?:\.[0-9]+)?)\s*(원|만|억)?$/);
+    if (!match) { out.textContent = 'not an amount'; return; }
+    const won = parseFloat(match[1].replace(/,/g, '')) * SCALE[match[2] || (unit ? unit.value : '원')];
+    out.textContent = `= ${won.toLocaleString('en-US')}원` + (won >= 1e8 ? ` (${(won / 1e8).toLocaleString('en-US')}억)` : '');
+  }
+
+  for (const input of document.querySelectorAll('[data-amount]')) {
+    input.addEventListener('input', () => echo(input));
+    const unit = document.querySelector(`[data-unit-for="${input.id}"]`);
+    if (unit) unit.addEventListener('change', () => echo(input));
+    echo(input);
+  }
+
+  // The back-forward cache restores this page's DOM as it was left — including
+  // a submit button this script disabled and relabelled. Returning from a case
+  // would otherwise show a dead "Running…" button on a row whose status has
+  // since changed, so a restored page is reloaded rather than revived.
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) location.reload();
+  });
+
+  for (const form of document.querySelectorAll('form[method="post"]')) {
+    form.addEventListener('submit', () => {
+      const b = form.querySelector('button[data-pending]'); if (!b) return;
+      b.disabled = true; b.classList.add('opacity-50'); b.textContent = b.dataset.pending;
+    });
+  }
+
+  // An analyst who has typed their reasoning and then navigates away loses it.
+  const note = document.querySelector('textarea[name="note"]');
+  let recording = false;
+  document.querySelector('form[action$="/decide"]')?.addEventListener('submit', () => { recording = true; });
+  window.addEventListener('beforeunload', (e) => {
+    if (!recording && note && note.value.trim()) e.preventDefault();
+  });
+
+  // Expanding a panel is the verification measure, so it is observed where it
+  // happens. Fire-and-forget: a failed POST must never stop someone reading.
+  for (const panel of document.querySelectorAll('details[data-panel]')) {
+    panel.addEventListener('toggle', () => {
+      const body = new FormData();
+      body.append('kind', panel.open ? 'evidence_opened' : 'evidence_closed');
+      body.append('panel', panel.dataset.panel);
+      fetch('/cases/{{ case_id }}/events', { method: 'POST', body }).catch(() => {});
+    });
+  }
+</script>
+{% endblock %}
