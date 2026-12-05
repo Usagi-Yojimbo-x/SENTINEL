@@ -4,9 +4,10 @@ Every edge carries pydantic. A node reads `CaseState`, returns the fields it
 computed, and the next node gets the objects themselves — not a description of
 them — so no figure can be retyped, translated or re-derived on the way past.
 
-Stage 3's industry (업종) screen is deliberately absent: it is the one judgement
-in the pipeline and the one paid call, and it belongs in the agent build, not
-here. Stage 6 is a `interrupt` — the graph stops and waits for a person.
+Stage 3's industry (업종) screen is the one judgement on the main path: a model
+reads the bank's restricted and watch lists against the filing's business
+purpose (사업목적). It is cached per case, and it only reports — a `fail` finding
+routes nothing on its own (§13). Stage 6 is a `interrupt` — the graph stops and waits for a person.
 """
 
 import sys
@@ -25,11 +26,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 
-from .confidence import AgentConfidence, Evidence, processing_confidence, risk_confidence
+from .confidence import (
+    AgentConfidence,
+    Evidence,
+    enforce_confidence,
+    processing_confidence,
+    risk_confidence,
+)
 from .inventory import case_dir as case_folder, load_case_input
 from .processing_agent import from_no_filing
-from .schema import AccountEvents, CreditCase, Derived, DerivedFin
+from .schema import AccountEvents, CreditCase, Derived, DerivedFin, IndustryScreen
 from .tools.filtering import check_tenor
+from .tools.industry import screen_industry
 from .tools.monitoring import check_events
 from .tools.policy import POLICY_CONFIG_PATH, check_policy, route as route_case
 from .tools.ratios import derive_fin, derive_risk
@@ -53,8 +61,8 @@ OUTCOMES = ("approve", "conditional", "return", "decline")
 GRANTED = ("approve", "conditional")
 ACCOUNT_EVENTS = "account_events.json"
 
-# The judge is off unless asked for: it is the only node that bills, and the
-# rest of this graph is arithmetic that must stay free to run on all 13 cases.
+# The judge is off unless asked for. With the 업종 screen served from its cache,
+# it is the only node that would bill on a case already seen.
 JUDGE_ON = os.getenv("SENTINEL_JUDGE") == "1"
 
 
@@ -112,6 +120,8 @@ class CaseState(BaseModel):
     case_dir: Path
     case: CreditCase | None = None
     fin: DerivedFin | None = None
+    # Kept beside its finding: V-30's citation check needs the quote, not the verdict.
+    screen: IndustryScreen | None = None
     derived: Derived | None = None
     asked: bool = False
     findings: list[Evidence] = Field(default_factory=list)
@@ -144,8 +154,9 @@ def ratios(state: CaseState) -> dict:
 
 
 def filters(state: CaseState) -> dict:
-    """Stage 3, minus the 업종 screen. Reported, never acted on: §13."""
-    return {"findings": [check_tenor(state.case)]}
+    """Stage 3: the tenor cap and the 업종 screen. Reported, never acted on: §13."""
+    industry, screen = screen_industry(state.case)
+    return {"findings": [check_tenor(state.case), industry], "screen": screen}
 
 
 def _missing(case: CreditCase) -> dict[str, list[str]]:
@@ -259,11 +270,12 @@ def validate(state: CaseState) -> dict:
 
 
 def confidence(state: CaseState) -> dict:
-    """V-30 per agent. INV-3 requires it on every output; R-53 routes on it."""
-    return {"confidences": [
-        processing_confidence(state.case, state.fin),
+    """V-30 per agent. INV-3 (R4) is enforced at runtime here; R-53 routes on it."""
+    reports = [
+        processing_confidence(state.case, state.fin, state.screen),
         risk_confidence(state.derived.collateral, state.derived.limit),
-    ]}
+    ]
+    return {"confidences": enforce_confidence(reports)}
 
 
 def recommend(state: CaseState) -> dict:
@@ -476,6 +488,7 @@ SERDE = JsonPlusSerializer(
         Derived,
         DerivedFin,
         Evidence,
+        IndustryScreen,
     ]
 )
 

@@ -1,0 +1,13 @@
+# What the scripted people answer during the two-build test runs (Table 11).
+# Both builds get exactly these, so a difference between them is the build's.
+# They are test inputs, not bank policy: the bank has not supplied its own
+# recognition ratio (담보인정비율) or lending limits (여신한도) for these cases.
+
+officer:
+  recognition_ratio: 0.7          # every collateral type (종류) the form left blank
+  cap_single: 10000000000    # 100억     # single-borrower lending limit (동일차주 여신한도), 원
+  cap_group: 15000000000     # 150억     # group lending limit (동일계열 여신한도), 원
+
+analyst:
+  outcome: conditional
+  note: scripted analyst, two-build test run

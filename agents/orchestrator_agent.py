@@ -21,6 +21,7 @@ import yaml
 from deepagents import create_deep_agent
 from deepagents.graph import DeepAgentState
 from dotenv import load_dotenv
+from langchain.chat_models import init_chat_model
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
@@ -39,6 +40,7 @@ from .schema import (
     DerivedLimit,
 )
 from .tools.filtering import check_tenor
+from .tools.industry import screen_industry
 from .tools.policy import POLICY_CONFIG_PATH, check_policy, route as route_case
 from .tools.ratios import derive_fin, derive_risk
 from .utils import load_config as load_yaml_config
@@ -56,7 +58,10 @@ def load_config(path: Path) -> dict:
 
 
 config = load_config(HERE / "industry_config.yml")
-model = config["model"]
+# `chat_model`, not `model`: that key is hashed into the industry cache key. A
+# bare "provider:id" string drops `parameters`, so the agent ran at the
+# provider's default temperature, not the 0 the config states.
+model = config.get("chat_model") or config["model"]
 
 
 # --- Hybrid Conversation + Pydantic Handoff Schemas --------------------------
@@ -407,7 +412,7 @@ def record_policy_overrides(
 def build_case(case_dir: str) -> str:
     """Build the credit case from one case folder and return `ProcessingSubagentOutput` JSON.
 
-    Computes L2 ratios (`DerivedFin`), Stage 3 tenor findings, Agent 4
+    Computes L2 ratios (`DerivedFin`), Stage 3 tenor and industry (업종) findings, Agent 4
     balance-sheet invariants, V-30 processing confidence, and `MissingPolicyInputs`.
     """
     form = load_input(case_dir)
@@ -418,9 +423,11 @@ def build_case(case_dir: str) -> str:
         )
     case = from_no_filing(form, form.as_of)
     fin = derive_fin(case)
-    findings = [check_tenor(case)]
+    # The same screen as graph.py's, called by a tool rather than chosen by the model.
+    industry, screen = screen_industry(case)
+    findings = [check_tenor(case), industry]
     violations = _check_balance_invariants(case)
-    conf = processing_confidence(case, fin)
+    conf = processing_confidence(case, fin, screen)
     missing = inspect_missing_policy_inputs(case)
 
     summary_parts = [
@@ -503,7 +510,7 @@ def check_policies(
     flags = check_policy(built, derived)
     FLAGGED.append(flags)
 
-    p_conf = processing_confidence(built, fin)
+    p_conf = processing_confidence(built, fin, screen_industry(built)[1])
     r_conf = risk_confidence(collateral, limit)
     violations = _check_balance_invariants(built)
     queue, routing_reason = route_case(
@@ -557,7 +564,7 @@ def submit_recommendation(
         derived = Derived(fin=fin, collateral=collateral, limit=limit)
         if not FLAGGED:
             flags = check_policy(built, derived)
-        p_conf = processing_confidence(built, fin)
+        p_conf = processing_confidence(built, fin, screen_industry(built)[1])
         violations = _check_balance_invariants(built)
         route_val = _route_amount(built.application.amount)
         queue_val, routing_reason = route_case(
@@ -756,14 +763,24 @@ def assemble_run_result(
     )
 
 
-def orchestrator(case_dir: Path) -> OrchestratorRunResult:
-    """Run the `deepagents` multi-agent pipeline with hybrid conversation + Pydantic schemas."""
+def orchestrator(
+    case_dir: Path,
+    thread_id: str | None = None,
+    callbacks: list | None = None,
+) -> OrchestratorRunResult:
+    """Run the `deepagents` multi-agent pipeline with hybrid conversation + Pydantic schemas.
+
+    `thread_id` defaults to the case name; a repeat run needs its own, or it
+    resumes the previous run's conversation from `CHECKPOINTER`.
+    """
     reset_buffers()
     case_dir = Path(case_dir).resolve()
     case_context = load_input(case_dir)
 
     agent = create_deep_agent(
-        model=f"{model['provider']}:{model['identifier']}",
+        model=init_chat_model(
+            f"{model['provider']}:{model['identifier']}", **model.get("parameters", {})
+        ),
         system_prompt=sys_msg,
         tools=[load_case_input, ask_officer, record_policy_overrides],
         subagents=[processing_agent, risk_agent],
@@ -784,14 +801,19 @@ def orchestrator(case_dir: Path) -> OrchestratorRunResult:
                 }
             ],
         },
-        config={"configurable": {"thread_id": case_dir.name}},
+        config={
+            "configurable": {"thread_id": thread_id or case_dir.name},
+            "callbacks": callbacks or [],
+        },
     )
 
     final_narrative = ""
     for m in response["messages"]:
         m.pretty_print()
-        if getattr(m, "type", None) == "ai" and getattr(m, "content", None):
-            final_narrative = str(m.content)
+        # `.text`, not `str(content)`: Gemini's content is a list of blocks, and
+        # stringifying it puts the encoded thought signature into the report.
+        if getattr(m, "type", None) == "ai" and m.text:
+            final_narrative = m.text
 
     return assemble_run_result(case_dir, narrative=final_narrative)
 

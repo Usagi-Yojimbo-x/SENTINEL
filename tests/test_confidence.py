@@ -141,3 +141,58 @@ def test_confidence_is_the_product_of_its_factors():
     for value in report.factors.values():
         product *= value
     assert report.confidence == pytest.approx(round(product, 4))
+
+
+# --- INV-3 (R4) runtime enforcement in graph.py ------------------------------
+
+
+def test_graph_confidence_rejects_score_without_rationale(monkeypatch):
+    """R4 must be enforced at runtime inside the live graph node, not only orchestrator.py."""
+    from pathlib import Path
+    from agents import graph
+    from agents.confidence import AgentConfidence
+    from agents.schema import Derived
+
+    loaded = case(statements=[statement(2025)])
+    fin = derive_fin(loaded)
+    collateral, limit = derive_risk(loaded)
+    state = graph.CaseState(
+        case_dir=Path("."),
+        case=loaded,
+        fin=fin,
+        derived=Derived(fin=fin, collateral=collateral, limit=limit),
+    )
+
+    monkeypatch.setattr(
+        graph,
+        "processing_confidence",
+        lambda *a, **kw: AgentConfidence(agent="processing", confidence=0.9, rationale=[]),
+    )
+    with pytest.raises(ValueError, match="INV-3: processing.*no rationale"):
+        graph.confidence(state)
+
+
+def test_graph_confidence_rejects_empty_score_without_reason(monkeypatch):
+    """A null confidence with no stated reason must also halt the graph run."""
+    from pathlib import Path
+    from agents import graph
+    from agents.confidence import AgentConfidence
+    from agents.schema import Derived
+
+    loaded = case(statements=[statement(2025)])
+    fin = derive_fin(loaded)
+    collateral, limit = derive_risk(loaded)
+    state = graph.CaseState(
+        case_dir=Path("."),
+        case=loaded,
+        fin=fin,
+        derived=Derived(fin=fin, collateral=collateral, limit=limit),
+    )
+
+    monkeypatch.setattr(
+        graph,
+        "risk_confidence",
+        lambda *a, **kw: AgentConfidence(agent="risk", confidence=None, reason=None),
+    )
+    with pytest.raises(ValueError, match="INV-3: risk.*no reason"):
+        graph.confidence(state)

@@ -236,3 +236,23 @@ def risk_confidence(
     if not attempted:
         return _score("risk", {}, rationale, reason="no variables derived")
     return _score("risk", {"evaluated": resolved / attempted}, rationale)
+
+
+def enforce_confidence(reports: list[AgentConfidence]) -> list[AgentConfidence]:
+    """INV-3 (R4): reject any agent output lacking confidence+rationale or a reason.
+
+    Shared by both `orchestrator.run` and `graph.confidence` so the live graph
+    build enforces the same runtime boundary as the plain stage composer.
+    """
+    if not reports:
+        raise ValueError("INV-3: no agent confidence reports produced")
+    for report in reports:
+        if report.confidence is None and not report.reason:
+            raise ValueError(
+                f"INV-3: {report.agent} reported no confidence and no reason"
+            )
+        if report.confidence is not None and not report.rationale:
+            raise ValueError(
+                f"INV-3: {report.agent} reported a confidence with no rationale"
+            )
+    return reports

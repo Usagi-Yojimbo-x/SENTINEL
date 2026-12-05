@@ -39,7 +39,7 @@ flowchart LR
 | 6 | `gate` | **The analyst decides.** This is the only node that may. |
 | 7 | `monitor` | Post-lending triggers over the account events. A new alert sends the loan back to the gate. |
 
-![The pipeline as three layers](docs/figures/figure1_chain.png)
+![The deterministic build as three layers](docs/figures/figure3_deterministic.png)
 
 ### Design rules
 
@@ -50,7 +50,20 @@ flowchart LR
 
 ### Two builds, one specification
 
-`agents/orchestrator_agent.py` implements the same stages as conversational subagents on [deepagents](https://github.com/langchain-ai/deepagents), each returning a validated Pydantic object. It is kept as the paper's comparison build, not as a second production path. `eval/compare.py` checks the two builds against each other on 12 contract fields with no model call.
+`agents/orchestrator_agent.py` implements the same stages as a **prompt-orchestrated build** (multi-agent subagents on [deepagents](https://github.com/langchain-ai/deepagents)), each returning a validated Pydantic object. It is kept as the paper's comparison build, not as a second production path.
+
+![The prompt-orchestrated comparison build](docs/figures/figure5_conversational.png)
+
+#### Implementation stack & evaluation harness (referenced from the manuscript)
+
+Framework and file-level details omitted from Sections Ⅳ–Ⅴ of the KMR manuscript live here:
+
+- **Runtime & frameworks:** Python 3.13, `langgraph` 1.2.11 (deterministic state machine in `agents/graph.py` with `SqliteSaver` checkpointing in `cache/graph/cases.sqlite`), `deepagents` 0.7.15 (prompt-orchestrated comparison build in `agents/orchestrator_agent.py`), `langchain` 1.4.2, `langchain-core` 1.6.3, `langchain-google-genai` 4.4.0, `Pydantic` v2 typed contracts (`agents/schema.py`), `FastAPI` + Jinja server-rendered analyst review screen (`api/main.py`, separate behavioural event log in `cache/events/analyst.sqlite`), and `Streamlit` intake form (`ui/form.py`).
+- **Model configuration:** `gemini-3.6-flash` at `temperature=0.0` (industry (업종) screen cached per case in `cache/llm/industry/`; optional second-opinion reviewer disabled unless `SENTINEL_JUDGE=1`).
+- **Evaluation scripts:**
+  - `eval/compare.py`: deterministic vs. prompt-orchestrated contract parity check across 12 fields (0 model calls).
+  - `eval/two_builds.py`: executes both builds with scripted inputs (`eval/two_builds_answers.yaml`) and writes JSONL logs to `eval/runs/two_builds/2026-11-24.jsonl` (86 deterministic runs + 39 prompt-orchestrated runs).
+  - `eval/table11.py`: aggregates saved JSONL runs into `eval/runs/two_builds/table11.md` (free, reads disk only).
 
 ## Getting started
 

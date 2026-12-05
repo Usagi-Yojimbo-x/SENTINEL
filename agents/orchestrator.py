@@ -17,6 +17,7 @@ from .confidence import (
     CONFIDENCE_MIN,
     AgentConfidence,
     Evidence,
+    enforce_confidence,
     processing_confidence,
     risk_confidence,
 )
@@ -58,16 +59,8 @@ def run(
         risk_confidence(collateral, limit),
     ]
 
-    # INV-3, enforced. The only place that can reject an output.
-    for report in confidences:
-        if report.confidence is None and not report.reason:
-            raise ValueError(
-                f"INV-3: {report.agent} reported no confidence and no reason"
-            )
-        if report.confidence is not None and not report.rationale:
-            raise ValueError(
-                f"INV-3: {report.agent} reported a confidence with no rationale"
-            )
+    # INV-3 (R4), enforced at runtime.
+    enforce_confidence(confidences)
 
     return out.case, derived, confidences, findings
 

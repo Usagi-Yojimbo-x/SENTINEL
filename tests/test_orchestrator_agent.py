@@ -50,8 +50,7 @@ def test_build_case_returns_valid_processing_subagent_output():
     assert "C-2026-000101" not in out.narrative or len(out.narrative) > 10
     assert "debt ratio (부채비율)" in out.narrative
     assert out.fin.debt_ratio.value is not None
-    assert len(out.findings) == 1
-    assert out.findings[0].name == "tenor_max"
+    assert [f.name for f in out.findings] == ["tenor_max", "industry"]
     assert out.confidence.agent == "processing"
     assert isinstance(out.missing_policy_inputs, MissingPolicyInputs)
 
