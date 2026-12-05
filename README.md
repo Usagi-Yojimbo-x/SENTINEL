@@ -59,10 +59,10 @@ flowchart LR
 Framework and file-level details omitted from Sections Ⅳ–Ⅴ of the KMR manuscript live here:
 
 - **Runtime & frameworks:** Python 3.13, `langgraph` 1.2.11 (deterministic state machine in `agents/graph.py` with `SqliteSaver` checkpointing in `cache/graph/cases.sqlite`), `deepagents` 0.7.15 (prompt-orchestrated comparison build in `agents/orchestrator_agent.py`), `langchain` 1.4.2, `langchain-core` 1.6.3, `langchain-google-genai` 4.4.0, `Pydantic` v2 typed contracts (`agents/schema.py`), `FastAPI` + Jinja server-rendered analyst review screen (`api/main.py`, separate behavioural event log in `cache/events/analyst.sqlite`), and `Streamlit` intake form (`ui/form.py`).
-- **Model configuration:** `gemini-3.6-flash` at `temperature=0.0` (industry (업종) screen cached per case in `cache/llm/industry/`; optional second-opinion reviewer disabled unless `SENTINEL_JUDGE=1`).
+- **Model configuration:** `gemini-3.6-flash`; `temperature=0.0` is sent but `langchain-google-genai` 4.4.0 drops it for this model, so sampling is the model's fixed default (industry (업종) screen cached per case in `cache/llm/industry/`; optional second-opinion reviewer disabled unless `SENTINEL_JUDGE=1`).
 - **Evaluation scripts:**
   - `eval/compare.py`: deterministic vs. prompt-orchestrated contract parity check across 12 fields (0 model calls).
-  - `eval/two_builds.py`: executes both builds with scripted inputs (`eval/two_builds_answers.yaml`) and writes JSONL logs to `eval/runs/two_builds/2026-11-24.jsonl` (86 deterministic runs + 39 prompt-orchestrated runs).
+  - `eval/two_builds.py`: executes both builds with scripted inputs (`eval/two_builds_answers.yaml`) and writes JSONL logs to `eval/runs/two_builds/`: `2026-11-28.jsonl` (13 scenario cases: 86 deterministic + 39 prompt-orchestrated runs) and `2026-12-01.jsonl` (30 generated cases: 90 prompt-orchestrated runs).
   - `eval/table11.py`: aggregates saved JSONL runs into `eval/runs/two_builds/table11.md` (free, reads disk only).
 
 ## Getting started

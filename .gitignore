@@ -54,3 +54,6 @@ AGENTS.md
 CLAUDE.md
 .agents/
 .claude/
+# DART company list (~29 MB): only archived/dart.py reads it, and DART
+# serves it again for free.
+cache/dart/CORPCODE.xml
