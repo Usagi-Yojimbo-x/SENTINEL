@@ -32,7 +32,6 @@ context_docs
 # Only the skills dirs: .agents/ is also where Antigravity reads rules from, and
 # ignoring the whole folder would drop those without saying so.
 .agents/skills
-.claude/skills
 
 # files
 WORKLOG.md
