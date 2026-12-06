@@ -1,14 +1,36 @@
 # SENTINEL
 
-A research prototype for agentic corporate loan review. Every figure is computed in code, and every decision is left to a human credit analyst.
+**A research prototype for agentic corporate loan review, in which every figure is computed in code and every credit decision is made by a human analyst.**
 
-SENTINEL assembles a Korean SME's credit case, derives the financial and collateral variables, checks them against the bank's policy thresholds, and routes the case to an analyst along with the evidence behind each claim. Nothing in the system can approve a loan. Approval exists only as a choice the analyst makes at the review screen.
+![Python 3.13](https://img.shields.io/badge/python-3.13-blue)
+![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1f2430)
+![Tests](https://img.shields.io/badge/tests-106%20passing-brightgreen)
+![Status](https://img.shields.io/badge/status-research%20prototype-lightgrey)
 
-The research question is what this arrangement does to the analyst's practice: whether they verify the system's output, where accountability sits, and how much of the reasoning they inspect. The manuscript is in [`docs/manuscript/`](docs/manuscript/).
+---
 
-## How it works
+## Overview
 
-The live pipeline is a [LangGraph](https://github.com/langchain-ai/langgraph) state machine (`agents/graph.py`). A typed `CaseState` passes between nodes, so no figure is retyped or re-derived along the way.
+SENTINEL supports the review of credit applications from Korean small and medium-sized enterprises (SMEs). It assembles the credit case, derives the financial and collateral variables, checks them against the bank's policy thresholds, and routes the case to a credit analyst together with the evidence behind every claim.
+
+The system cannot approve a loan. Approval exists only as a choice the analyst makes on the review screen.
+
+The accompanying study asks what this arrangement does to the analyst's practice: whether they verify the system's output, where accountability sits, and how much of the reasoning they inspect. The manuscript is in [`docs/manuscript/`](docs/manuscript/).
+
+## Design principles
+
+| Principle | How it is enforced |
+|---|---|
+| **The recommender cannot decide** | The recommendation's verdict type allows only `conditional` or `fail`. Only the analyst's gate can record a decision. |
+| **Computation cannot narrate** | `agents/tools/ratios.py` imports only the data contracts, so computing a ratio cannot load a model client. |
+| **No threshold lives in code** | Every number a rule reads comes from [`policy_config.yaml`](policy_config.yaml), which is versioned, dated, and tagged per value with its provenance (`bank`, `fixture`, `inferred`, `engineering`). A test fails if a threshold is written into Python. |
+| **Abstain, never guess** | A variable that cannot be computed returns `null` with a reason and a cause (`input` or `domain`), never a placeholder. |
+| **Missing bank figures are asked for, not assumed** | When the recognition ratio (담보인정비율) or the lending limits (여신한도) are absent, the pipeline stops and asks the officer. |
+| **Every route is traceable** | Each routing decision cites the rule (R-51 to R-56) that produced it, and each figure carries its source. |
+
+## Architecture
+
+The live pipeline is a [LangGraph](https://github.com/langchain-ai/langgraph) state machine ([`agents/graph.py`](agents/graph.py)). A typed `CaseState` passes between nodes, so no figure is retyped or re-derived on the way, and two interrupts hand control to a person.
 
 ```mermaid
 flowchart LR
@@ -26,44 +48,43 @@ flowchart LR
     classDef optional stroke-dasharray:5 4
 ```
 
-| Stage | Node | What it does |
+| Stage | Node | Responsibility |
 |---|---|---|
-| 0–1 | `intake` | Builds the credit case from the typed form. Every figure is stamped `source: form:case_input.json`. |
-| 2 | `ratios` | Debt ratio (부채비율), interest coverage (이자보상배율), revenue (매출) CAGR, declared-revenue gap (신고매출 괴리율). |
-| 3 | `filters` | Tenor cap. Reported, never acted on. |
-| — | `officer` | **Stops for a person** when the bank's own figures are missing: the recognition ratio (담보인정비율) and the lending-limit caps (여신한도). |
+| 0–1 | `intake` | Builds the credit case from the intake form. Every figure is stamped `source: form:case_input.json`. |
+| 2 | `ratios` | Debt ratio (부채비율), interest coverage (이자보상배율), revenue (매출) CAGR and declared-revenue gap (신고매출 괴리율). |
+| 3 | `filters` | Tenor cap and industry (업종) screen. Reported as findings, never acted on. |
+| — | `officer` | **Human interrupt.** Requests any bank-policy figure missing from the case. |
 | 4 | `risk` | Recognised collateral value (담보인정가액) and lending-limit headroom (여신한도 여유). |
 | 5 | `policy`, `validate`, `confidence` | Policy flags, balance-sheet invariants per fiscal year, and a confidence score per agent. |
-| 5 | `recommend` | A deterministic verdict and routing reason. It can say `conditional` or `fail`, never approve. |
-| — | `judge` | Optional model second opinion, off unless `SENTINEL_JUDGE=1`. It runs alongside `recommend` and never replaces it. |
-| 6 | `gate` | **The analyst decides.** This is the only node that may. |
-| 7 | `monitor` | Post-lending triggers over the account events. A new alert sends the loan back to the gate. |
+| 5 | `recommend` | Deterministic verdict (`conditional` or `fail`) and routing reason. It has no approve value. |
+| — | `judge` | Optional model second opinion (`SENTINEL_JUDGE=1`). Runs alongside `recommend` and never replaces it. |
+| 6 | `gate` | **Human interrupt.** The analyst decides; this is the only node that may. |
+| 7 | `monitor` | Post-lending triggers over account events. A new alert returns the loan to the gate. |
 
-![The deterministic build as three layers](docs/figures/figure3_deterministic.png)
+![The deterministic build](docs/figures/figure3_deterministic.png)
 
-### Design rules
+### Comparison build
 
-- **Abstain, never guess.** A variable that cannot be computed returns null with a reason. It never returns a placeholder value.
-- **No threshold lives in code.** Every number a rule reads comes from [`policy_config.yaml`](policy_config.yaml). The file is versioned and dated, and each value carries a provenance tag: `bank`, `fixture`, `inferred` or `engineering`. A test fails if one is written into Python.
-- **Recommending and deciding are separate types.** The recommendation's verdict type has no approve value, so an approval can only come from the analyst.
-- **The arithmetic is isolated.** `agents/tools/ratios.py` imports only the data contracts, so computing a ratio cannot load a model client.
+[`agents/orchestrator_agent.py`](agents/orchestrator_agent.py) implements the same specification as a **prompt-orchestrated build**: a [deepagents](https://github.com/langchain-ai/deepagents) orchestrator with processing and risk subagents, each returning a validated Pydantic object. It calls the same tools as the deterministic build, but the sequence of calls and the enforcement of the rules are left to the model. It exists as the study's comparison, not as a second production path.
 
-### Two builds, one specification
+![The prompt-orchestrated build](docs/figures/figure5_conversational.png)
 
-`agents/orchestrator_agent.py` implements the same stages as a **prompt-orchestrated build** (multi-agent subagents on [deepagents](https://github.com/langchain-ai/deepagents)), each returning a validated Pydantic object. It is kept as the paper's comparison build, not as a second production path.
+## Evaluation
 
-![The prompt-orchestrated comparison build](docs/figures/figure5_conversational.png)
+Both builds are run on the same 43 cases (13 scenario fixtures and 30 generated cases) with scripted officer and analyst answers, and compared on 12 contract fields. The deterministic build runs twice per case; the prompt-orchestrated build three times.
 
-#### Implementation stack & evaluation harness (referenced from the manuscript)
+| Measure | Result |
+|---|---|
+| Cases at full 12-field parity | 40 of 43 |
+| Deterministic repeat runs identical | 43 of 43 |
+| Prompt-orchestrated runs in which the recommender did not decide (R1) | 128 of 129 (the exception stopped on a schema error before any decision) |
+| Decisions recorded without the analyst | 0 |
+| Figures traceable to a tool output | 100% in both builds |
+| Tool figures restated in other units by the model | 14 of 129 runs |
 
-Framework and file-level details omitted from Sections Ⅳ–Ⅴ of the KMR manuscript live here:
+The two builds reach the same outcomes on most cases; they differ in how the rules are held. In 2 of 90 runs on the generated cases, the prompt-orchestrated build reported lending limits as missing when the case supplied them, asked the officer, and overwrote the case's figures, once changing a `fail` to `conditional`. The deterministic build cannot do this because its interrupt reads the gap directly from code.
 
-- **Runtime & frameworks:** Python 3.13, `langgraph` 1.2.11 (deterministic state machine in `agents/graph.py` with `SqliteSaver` checkpointing in `cache/graph/cases.sqlite`), `deepagents` 0.7.15 (prompt-orchestrated comparison build in `agents/orchestrator_agent.py`), `langchain` 1.4.2, `langchain-core` 1.6.3, `langchain-google-genai` 4.4.0, `Pydantic` v2 typed contracts (`agents/schema.py`), `FastAPI` + Jinja server-rendered analyst review screen (`api/main.py`, separate behavioural event log in `cache/events/analyst.sqlite`), and `Streamlit` intake form (`ui/form.py`).
-- **Model configuration:** `gemini-3.6-flash`; `temperature=0.0` is sent but `langchain-google-genai` 4.4.0 drops it for this model, so sampling is the model's fixed default (industry (업종) screen cached per case in `cache/llm/industry/`; optional second-opinion reviewer disabled unless `SENTINEL_JUDGE=1`).
-- **Evaluation scripts:**
-  - `eval/compare.py`: deterministic vs. prompt-orchestrated contract parity check across 12 fields (0 model calls).
-  - `eval/two_builds.py`: executes both builds with scripted inputs (`eval/two_builds_answers.yaml`) and writes JSONL logs to `eval/runs/two_builds/`: `2026-11-28.jsonl` (13 scenario cases: 86 deterministic + 39 prompt-orchestrated runs) and `2026-12-01.jsonl` (30 generated cases: 90 prompt-orchestrated runs).
-  - `eval/table11.py`: aggregates saved JSONL runs into `eval/runs/two_builds/table11.md` (free, reads disk only).
+Run logs are in [`eval/runs/two_builds/`](eval/runs/two_builds/) and the full per-case table in [`table11.md`](eval/runs/two_builds/table11.md).
 
 ## Getting started
 
@@ -71,56 +92,87 @@ Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-uv run pytest -q          # 102 passed
+uv run pytest -q                 # 106 passed
 ```
 
-**Case data is not in the repository.** The case folders live under `Raw Files/`, which is gitignored. A fresh clone runs the test suite, but has no cases to review until some are added.
+**Case data is not in the repository.** Case folders live under `Raw Files/`, which is gitignored. A fresh clone runs the test suite but has no cases to review until some are added.
 
-To run the analyst's review screen:
+### Running the components
 
 ```bash
+# Intake form: fill in a case, writes case_input.json
+uv run streamlit run ui/form.py
+
+# Analyst review screen
 export SENTINEL_USER=analyst SENTINEL_PASSWORD=<choose one>
 uv run uvicorn api.main:app
+
+# Compare the two builds on 12 contract fields (no model calls)
+uv run python -m eval.compare
+
+# Rebuild Table 11 from the saved run logs (no model calls)
+uv run python -m eval.table11
 ```
 
-Model access is configured through `.env`, which is not committed. The variables it uses are `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `DART_API_KEY`. All paid responses are cached to disk. The only model call on the live path is the industry (업종) screen, and it is cached per case.
+### Configuration
+
+Model access is configured through a `.env` file, which is not committed. It reads `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `DART_API_KEY`.
+
+The only model call on the live path is the industry (업종) screen, which is cached per case in `cache/llm/industry/`. The prompt-orchestrated build calls the model on every run:
+
+```bash
+uv run python -m eval.two_builds --build conversational --paid --runs 3 <case>
+```
+
+## Technology
+
+| Component | Choice |
+|---|---|
+| Pipeline | `langgraph` 1.2.11, `SqliteSaver` checkpointing |
+| Comparison build | `deepagents` 0.7.15 on `langchain` 1.4.2 |
+| Model | `gemini-3.6-flash` via `langchain-google-genai` 4.4.0 |
+| Data contracts | Pydantic 2.13 ([`agents/schema.py`](agents/schema.py)) |
+| Review screen | FastAPI 0.162 with server-rendered Jinja templates |
+| Intake form | Streamlit 1.60 |
+
+`temperature=0.0` is passed to the model, but `langchain-google-genai` 4.4.0 drops sampling parameters for `gemini-3.6-flash`, so runs use the model's fixed default.
 
 ## Repository layout
 
 ```
-agents/              the pipeline
-  graph.py           the live LangGraph state machine
-  schema.py          the data contracts, by layer (L0 typed → L1 case → L2/L4 derived)
-  tools/             one typed function per job: ratios, filtering, policy, monitoring, industry
-  orchestrator_agent.py   the conversational comparison build
-api/                 the analyst's review screen (FastAPI + Jinja)
-ui/                  the case-entry form (Streamlit)
-eval/                scoring and the build comparison
-tests/               the test suite
-policy_config.yaml   every threshold, with provenance
+agents/                  the pipeline
+  graph.py               the live LangGraph state machine
+  schema.py              data contracts by layer (L0 input → L1 case → L2/L4 derived)
+  tools/                 one typed function per job: ratios, filtering, industry, policy, monitoring
+  orchestrator_agent.py  the prompt-orchestrated comparison build
+api/                     the analyst review screen (FastAPI + Jinja)
+ui/                      the intake form (Streamlit)
+eval/                    build comparison, run harness and results
+tests/                   the test suite
+policy_config.yaml       every threshold, with provenance
 docs/
-  manuscript/        the paper drafts
-  figures/           the figures used in the paper
-  related-work/      the comparison systems, with reading notes
-archived/            superseded code (filing extraction, retrieval), kept with a README
+  manuscript/            the paper
+  figures/               the paper's figures
+  related-work/          comparison systems, with reading notes
+archived/                superseded code (filing extraction, retrieval), kept with a README
 ```
 
-## Status
+## Status and limitations
 
-Built and tested: stages 0–7, the review screen, and the comparison build.
+Built and tested: stages 0–7, the review screen and the comparison build.
 
-Not built, or not yet usable:
-
-- **The automatic approval path is closed** by design (INV-1), so every case reaches an analyst.
-- **Monitoring:** R-71 to R-73 run. R-74 (covenant breach) waits on the bank to define covenant terms. Post-lending alerts are not yet shown on the review screen.
-- **The confidence-based routing rule (R-53)** fires on every case and needs recalibration. The manuscript reports this as a negative result.
-- **No analyst has used the review screen yet.** The behavioural measures are an instrument, not a result.
+- **The automatic approval path is closed by design** (INV-1), so every case reaches an analyst.
+- **Most policy thresholds are placeholders** drawn from the scenario fixtures or fitted to them; see the header of `policy_config.yaml`.
+- **The confidence routing rule (R-53) fires on every case** and needs recalibration. The manuscript reports this as a negative result.
+- **Monitoring:** R-71 to R-73 run; R-74 (covenant breach) awaits covenant terms from the bank. Post-lending alerts are not yet shown on the review screen.
+- **No analyst has used the review screen yet.** The behavioural measures are an instrument, not a finding.
 
 ## Documentation
 
-- [`PROJECT_SPEC.md`](PROJECT_SPEC.md): the as-built specification and the list of what is deliberately not built.
+- [`PROJECT_SPEC.md`](PROJECT_SPEC.md): the as-built specification, including what is deliberately not built.
 - [`docs/related-work/`](docs/related-work/): the systems the manuscript compares against.
+- [`archived/README.md`](archived/README.md): what was retired and how to restore it.
 
 ## Licence
 
-No licence has been chosen yet. This is private research code.
+No licence has been chosen. This is private research code; all rights reserved.
