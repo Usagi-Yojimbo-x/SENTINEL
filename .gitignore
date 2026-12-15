@@ -58,6 +58,5 @@ CLAUDE.md
 # serves it again for free.
 cache/dart/CORPCODE.xml
 
-docs/related-work/*.pdf
-
-docs/related-work/
+# Manuscript, figures and reading notes stay local.
+docs/

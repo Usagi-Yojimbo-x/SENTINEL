@@ -7,7 +7,56 @@
 ![Tests](https://img.shields.io/badge/tests-106%20passing-brightgreen)
 ![Status](https://img.shields.io/badge/status-research%20prototype-lightgrey)
 
----
+## Getting started
+
+### 1. Install
+
+Requires Python 3.13 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```bash
+git clone https://github.com/Usagi-Yojimbo-x/SENTINEL
+cd SENTINEL
+uv sync
+uv run pytest -q                 # 106 passed
+```
+
+### 2. Add a case
+
+**Case data is not in the repository.** Case folders live under `Raw Files/`, which is gitignored, so a fresh clone runs the test suite but has no cases to review. Fill one in with the intake form, which writes `case_input.json`:
+
+```bash
+uv run streamlit run ui/form.py
+```
+
+### 3. Set up API keys
+
+Create a `.env` file in the repository root. It is not committed.
+
+```bash
+GEMINI_API_KEY=<your key>
+```
+
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `DART_API_KEY` are also read from this file. The only model call on the live path is the industry (업종) screen, which is cached per case in `cache/llm/industry/`, so a new case makes one paid call.
+
+### 4. Review the case
+
+```bash
+export SENTINEL_USER=analyst SENTINEL_PASSWORD=<choose one>
+uv run uvicorn api.main:app
+```
+
+### 5. Compare the two builds
+
+```bash
+# Compare on 12 contract fields (no model calls)
+uv run python -m eval.compare
+
+# Rebuild Table 11 from the saved run logs (no model calls)
+uv run python -m eval.table11
+
+# Run the prompt-orchestrated build (calls the model on every run)
+uv run python -m eval.two_builds --build conversational --paid --runs 3 <case>
+```
 
 ## Overview
 
@@ -15,9 +64,9 @@ SENTINEL supports the review of credit applications from Korean small and medium
 
 The system cannot approve a loan. Approval exists only as a choice the analyst makes on the review screen.
 
-The accompanying study asks what this arrangement does to the analyst's practice: whether they verify the system's output, where accountability sits, and how much of the reasoning they inspect. The manuscript is in [`docs/manuscript/`](docs/manuscript/).
+The accompanying study asks what this arrangement does to the analyst's practice: whether they verify the system's output, where accountability sits, and how much of the reasoning they inspect.
 
-## Design principles
+### Design principles
 
 | Principle | How it is enforced |
 |---|---|
@@ -28,7 +77,7 @@ The accompanying study asks what this arrangement does to the analyst's practice
 | **Missing bank figures are asked for, not assumed** | When the recognition ratio (담보인정비율) or the lending limits (여신한도) are absent, the pipeline stops and asks the officer. |
 | **Every route is traceable** | Each routing decision cites the rule (R-51 to R-56) that produced it, and each figure carries its source. |
 
-## Architecture
+### Architecture
 
 The live pipeline is a [LangGraph](https://github.com/langchain-ai/langgraph) state machine ([`agents/graph.py`](agents/graph.py)). A typed `CaseState` passes between nodes, so no figure is retyped or re-derived on the way, and two interrupts hand control to a person.
 
@@ -61,13 +110,9 @@ flowchart LR
 | 6 | `gate` | **Human interrupt.** The analyst decides; this is the only node that may. |
 | 7 | `monitor` | Post-lending triggers over account events. A new alert returns the loan to the gate. |
 
-![The deterministic build](docs/figures/figure3_deterministic.png)
-
-### Comparison build
+#### Comparison build
 
 [`agents/orchestrator_agent.py`](agents/orchestrator_agent.py) implements the same specification as a **prompt-orchestrated build**: a [deepagents](https://github.com/langchain-ai/deepagents) orchestrator with processing and risk subagents, each returning a validated Pydantic object. It calls the same tools as the deterministic build, but the sequence of calls and the enforcement of the rules are left to the model. It exists as the study's comparison, not as a second production path.
-
-![The prompt-orchestrated build](docs/figures/figure5_conversational.png)
 
 ## Evaluation
 
@@ -85,44 +130,6 @@ Both builds are run on the same 43 cases (13 scenario fixtures and 30 generated 
 The two builds reach the same outcomes on most cases; they differ in how the rules are held. In 2 of 90 runs on the generated cases, the prompt-orchestrated build reported lending limits as missing when the case supplied them, asked the officer, and overwrote the case's figures, once changing a `fail` to `conditional`. The deterministic build cannot do this because its interrupt reads the gap directly from code.
 
 Run logs are in [`eval/runs/two_builds/`](eval/runs/two_builds/) and the full per-case table in [`table11.md`](eval/runs/two_builds/table11.md).
-
-## Getting started
-
-Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
-
-```bash
-uv sync
-uv run pytest -q                 # 106 passed
-```
-
-**Case data is not in the repository.** Case folders live under `Raw Files/`, which is gitignored. A fresh clone runs the test suite but has no cases to review until some are added.
-
-### Running the components
-
-```bash
-# Intake form: fill in a case, writes case_input.json
-uv run streamlit run ui/form.py
-
-# Analyst review screen
-export SENTINEL_USER=analyst SENTINEL_PASSWORD=<choose one>
-uv run uvicorn api.main:app
-
-# Compare the two builds on 12 contract fields (no model calls)
-uv run python -m eval.compare
-
-# Rebuild Table 11 from the saved run logs (no model calls)
-uv run python -m eval.table11
-```
-
-### Configuration
-
-Model access is configured through a `.env` file, which is not committed. It reads `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `DART_API_KEY`.
-
-The only model call on the live path is the industry (업종) screen, which is cached per case in `cache/llm/industry/`. The prompt-orchestrated build calls the model on every run:
-
-```bash
-uv run python -m eval.two_builds --build conversational --paid --runs 3 <case>
-```
 
 ## Technology
 
@@ -150,10 +157,6 @@ ui/                      the intake form (Streamlit)
 eval/                    build comparison, run harness and results
 tests/                   the test suite
 policy_config.yaml       every threshold, with provenance
-docs/
-  manuscript/            the paper
-  figures/               the paper's figures
-  related-work/          comparison systems, with reading notes
 archived/                superseded code (filing extraction, retrieval), kept with a README
 ```
 
@@ -169,9 +172,12 @@ Built and tested: stages 0–7, the review screen and the comparison build.
 
 ## Documentation
 
-- [`PROJECT_SPEC.md`](PROJECT_SPEC.md): the as-built specification, including what is deliberately not built.
-- [`docs/related-work/`](docs/related-work/): the systems the manuscript compares against.
-- [`archived/README.md`](archived/README.md): what was retired and how to restore it.
+| Document | Description |
+|---|---|
+| [Specification](PROJECT_SPEC.md) | The as-built contracts, module boundaries and sourcing rules, including what is deliberately not built |
+| [Policy configuration](policy_config.yaml) | Every threshold, with its provenance |
+| [Evaluation results](eval/runs/two_builds/table11.md) | The full per-case comparison of the two builds |
+| [Archived code](archived/README.md) | What was retired and how to restore it |
 
 ## Licence
 
