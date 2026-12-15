@@ -60,3 +60,6 @@ cache/dart/CORPCODE.xml
 
 # Manuscript, figures and reading notes stay local.
 docs/
+
+# Third-party rating methodologies: not ours to publish.
+archived/policy/*.pdf
